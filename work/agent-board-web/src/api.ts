@@ -32,7 +32,7 @@ export const readSummarySettings = (signal?: AbortSignal) => getJson<SummarySett
 export const saveSummarySettings = (form: SummarySettingsForm) => postSettings<SummarySettings>(SUMMARIZER_SETTINGS, form);
 export const testSummarySettings = (form: SummarySettingsForm) => postSettings<{ ok: true; model: string }>(SUMMARIZER_SETTINGS + "/test", form);
 export const readSummaryModels = (connection: Pick<SummarySettingsForm, "baseUrl" | "apiKey">, signal: AbortSignal) =>
-  postSettings<{ models: string[] }>(SUMMARIZER_SETTINGS + "/models", { ...connection, enabled: false, model: "" }, signal);
+  postSettings<{ models: string[]; baseUrl?: string }>(SUMMARIZER_SETTINGS + "/models", { ...connection, enabled: false, model: "" }, signal);
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const r = await fetch(url, { signal, cache: "no-store" });

@@ -171,16 +171,26 @@ export function createApiSettings(env = process.env, path = configPath(env), req
     async models(raw: unknown) {
       const { runtime } = prepare(await readDocument(path), raw, env, 'models');
       try {
-        const response = await request(new URL(baseUrl(runtime!.baseUrl) + '/models'), {
-          method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000),
-          headers: { Authorization: `Bearer ${runtime!.apiKey}` },
-        });
-        if (!response.ok) throw new SettingsError(`读取模型失败，接口返回 HTTP ${response.status}。`, 502);
-        const data = obj(await response.json()).data;
-        if (!Array.isArray(data)) throw new SettingsError('接口未返回标准模型列表。', 502);
-        const models = [...new Set<string>(data.map(item => trim(obj(item).id)).filter(id => id && id.length <= 256))].sort();
-        if (!models.length) throw new SettingsError('接口返回了空模型列表。', 502);
-        return { models };
+        const configured = baseUrl(runtime!.baseUrl);
+        const candidates = new URL(configured).pathname === '/' ? [configured, configured + '/v1'] : [configured];
+        const signal = AbortSignal.timeout(8000);
+        for (const [index, candidate] of candidates.entries()) {
+          const another = index + 1 < candidates.length;
+          const response = await request(new URL(candidate + '/models'), {
+            method: 'GET', redirect: 'error', signal, headers: { Authorization: `Bearer ${runtime!.apiKey}` },
+          });
+          if (another && (response.status === 404 || response.status === 405)) continue;
+          if (!response.ok) throw new SettingsError(`读取模型失败，接口返回 HTTP ${response.status}。`, 502);
+          const data = obj(await response.json().catch(() => null)).data;
+          if (!Array.isArray(data)) {
+            if (another) continue;
+            throw new SettingsError('接口未返回标准模型列表。', 502);
+          }
+          const models = [...new Set<string>(data.map(item => trim(obj(item).id)).filter(id => id && id.length <= 256))].sort();
+          if (!models.length) throw new SettingsError('接口返回了空模型列表。', 502);
+          return candidate === configured ? { models } : { models, baseUrl: candidate };
+        }
+        throw new SettingsError('接口未返回标准模型列表。', 502);
       } catch (error) {
         if (error instanceof SettingsError) throw error;
         if (error instanceof Error && /Abort|Timeout/.test(error.name)) throw new SettingsError('读取模型列表超时。', 502);

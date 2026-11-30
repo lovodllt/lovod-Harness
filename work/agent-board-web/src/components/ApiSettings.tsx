@@ -12,6 +12,7 @@ export function ApiSettings({ onClose }: { onClose: () => void }) {
   const [message, setMessage] = useState<{ ok: boolean; text: string }>();
   const [catalog, setCatalog] = useState<{ loading?: boolean; models?: string[]; error?: string }>({});
   const [retry, setRetry] = useState(0);
+  const addressManaged = settings?.managed.includes("baseUrl") ?? false;
   const modelManaged = settings?.managed.includes("model") ?? false;
   const canReadModels = !!settings && !modelManaged && /^https?:\/\/[^\s]+$/i.test(form.baseUrl.trim()) && (!!form.apiKey.trim() || settings.hasKey);
 
@@ -36,16 +37,18 @@ export function ApiSettings({ onClose }: { onClose: () => void }) {
     setCatalog({ loading: true });
     const timer = window.setTimeout(async () => {
       try {
-        const { models } = await readSummaryModels({ baseUrl: form.baseUrl, apiKey: form.apiKey }, controller.signal);
+        const { models, baseUrl } = await readSummaryModels({ baseUrl: form.baseUrl, apiKey: form.apiKey }, controller.signal);
         if (controller.signal.aborted) return;
         setCatalog({ models });
-        if (models.length === 1) setForm(current => current.model ? current : { ...current, model: models[0] });
+        if ((!addressManaged && baseUrl) || models.length === 1) setForm(current => ({
+          ...current, baseUrl: addressManaged ? current.baseUrl : baseUrl ?? current.baseUrl, model: current.model || (models.length === 1 ? models[0] : ""),
+        }));
       } catch (error) {
         if (!controller.signal.aborted) setCatalog({ error: error instanceof Error ? error.message : "无法读取模型列表。" });
       }
     }, 600);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [canReadModels, form.baseUrl, form.apiKey, retry]);
+  }, [canReadModels, addressManaged, form.baseUrl, form.apiKey, retry]);
 
   function setField<K extends keyof SummarySettingsForm>(name: K, value: SummarySettingsForm[K]) {
     setForm(old => ({ ...old, [name]: value }));

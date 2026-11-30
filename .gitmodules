@@ -1,3 +1,4 @@
 [submodule "work/agent-lookout"]
 	path = work/agent-lookout
 	url = https://github.com/Olanetsoft/agent-lookout.git
+	shallow = true

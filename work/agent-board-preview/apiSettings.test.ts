@@ -104,3 +104,17 @@ test('catalog lookup can reuse a saved key only for the same endpoint', async ()
     assert.equal(calls, 1);
   });
 });
+
+test('a bare host can discover the versioned API without changing its stored configuration', async () => {
+  await temporary(async path => {
+    const urls: string[] = [];
+    const settings = createApiSettings({}, path, async (url) => {
+      urls.push(String(url));
+      return urls.length === 1 ? new Response(null, { status: 404 }) : Response.json({ data: [{ id: 'versioned' }] });
+    });
+    const models = await settings.models({ ...form, baseUrl: 'https://example.invalid', model: '' });
+    assert.deepEqual(urls, ['https://example.invalid/models', 'https://example.invalid/v1/models']);
+    assert.deepEqual(models, { models: ['versioned'], baseUrl: 'https://example.invalid/v1' });
+    await assert.rejects(readFile(path), { code: 'ENOENT' });
+  });
+});
