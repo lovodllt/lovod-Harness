@@ -9,16 +9,23 @@ type Summary = { headline?: string; currentTask?: string; currentProgress?: stri
 type SummaryRequest = { evidence: string; input: Input };
 type RecordState = { signature: string; evidence: string; summary?: Summary; error?: string; next?: SummaryRequest };
 
-function reason(error: unknown) {
+export const DEFAULT_SUMMARY_TIMEOUT_MS = 20_000;
+
+function reason(error: unknown, timeoutMs: number) {
   if (error instanceof Error && /^(?:HTTP \d{3}|总结返回为空|总结接口地址无效)$/.test(error.message)) return error.message;
-  if (error instanceof Error && /(?:Abort|Timeout)Error/.test(error.name)) return '总结请求超时（8 秒）';
+  if (error instanceof Error && /(?:Abort|Timeout)Error/.test(error.name)) {
+    const interval = timeoutMs >= 1000 ? `${timeoutMs / 1000} 秒` : `${timeoutMs} 毫秒`;
+    return `总结请求超时（${interval}）`;
+  }
   return '总结接口请求失败';
 }
 
-export function createSummarizer(config?: SummarizerConfig, request = fetch, timeoutMs = 8000) {
+export function createSummarizer(config?: SummarizerConfig, request = fetch, timeoutMs = DEFAULT_SUMMARY_TIMEOUT_MS) {
   const states = new Map<string, RecordState>();
   const running = new Set<string>();
   const lifecycle = new AbortController();
+  let lastFailure: Snapshot['summarizer']['lastFailure'];
+  let lastSuccessMs: number | undefined;
   async function run(input: Input) {
     let url: URL;
     try {
@@ -51,16 +58,27 @@ export function createSummarizer(config?: SummarizerConfig, request = fetch, tim
       const next = state.next;
       state.next = undefined;
       running.add(id);
+      const startedAt = performance.now();
       void run(next.input).then(summary => {
-        if (states.get(id) === state && state.evidence === next.evidence) { state.summary = summary; state.error = undefined; }
+        if (states.get(id) === state && state.evidence === next.evidence) {
+          state.summary = summary;
+          state.error = undefined;
+          lastSuccessMs = Math.round(performance.now() - startedAt);
+        }
       }, error => {
-        if (states.get(id) === state && state.evidence === next.evidence) { state.error = reason(error); state.summary = undefined; }
+        if (states.get(id) !== state || lifecycle.signal.aborted) return;
+        const message = reason(error, timeoutMs);
+        lastFailure = { at: Date.now(), message };
+        if (state.evidence === next.evidence) { state.error = message; state.summary = undefined; }
       }).finally(() => { running.delete(id); pump(); });
     }
   }
   return {
     decorate(task: Task, activity?: Activity): Task {
-      if (!config || lifecycle.signal.aborted || !activity || activity.depth === 'session-only') return task;
+      if (!config || lifecycle.signal.aborted || !activity || activity.depth === 'session-only' || task.status === 'needs-you') {
+        states.delete(task.id);
+        return task;
+      }
       const recent = activity.steps.filter(step => step.kind !== 'wait').slice(0, 20);
       if (!recent.length) return task;
       const signature = recent[0].id;
@@ -89,7 +107,7 @@ export function createSummarizer(config?: SummarizerConfig, request = fetch, tim
         if (state.next) state.next = { evidence, input };
       }
       const summary = state.summary;
-      if (!summary || task.status === 'needs-you') return task;
+      if (!summary) return task;
       const stage = task.stage && (summary.currentTask || summary.currentProgress)
         ? { ...task.stage, task: summary.currentTask ?? task.stage.task, progress: summary.currentProgress ?? task.stage.progress, source: 'llm' as const }
         : task.stage;
@@ -97,7 +115,12 @@ export function createSummarizer(config?: SummarizerConfig, request = fetch, tim
     },
     report(): Snapshot['summarizer'] {
       if (!config) return { mode: 'rules' };
-      return { mode: 'llm', model: config.model, error: [...states.values()].find(state => state.error)?.error };
+      const observed = [...states.values()];
+      const failures = observed.filter(state => state.error);
+      return {
+        mode: 'llm', model: config.model, error: failures[0]?.error,
+        succeeded: observed.filter(state => state.summary).length, failed: failures.length, lastFailure, lastSuccessMs,
+      };
     },
     retain(ids: Set<string>) {
       for (const id of states.keys()) if (!ids.has(id)) states.delete(id);

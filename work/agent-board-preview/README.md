@@ -39,7 +39,7 @@ chmod 600 work/agent-board-preview/config.json
 
 看板侧边栏的「API 接入」可以保存和测试配置，保存后随下一次采集生效。手工编辑配置文件后重启服务。配置不全时使用规则模式。请勿提交 `config.json` 或真实 key。
 
-LLM 模式：输入 = goal + plan + 最近 20 个非 wait 的 step 的 title/detail + lastMessage，要求输出 ≤ 40 字的中文一句话。按任务缓存，只有新 step 出现才重新调用，并发 ≤ 2，单次超时 8 秒，失败回落规则并在 `summarizer.error` 写原因。数据发往配置的 OpenAI 兼容 `/chat/completions`；摘要输入仍可能包含私有项目信息。
+LLM 模式：输入 = goal + plan + 最近 20 个非 wait 的 step 的 title/detail + lastMessage，要求输出 ≤ 40 字的中文一句话。按任务缓存，只有新 step 出现才重新调用，并发 ≤ 2，单次超时 20 秒，失败回落规则并在 `summarizer.error` 写原因。数据发往配置的 OpenAI 兼容 `/chat/completions`；摘要输入仍可能包含私有项目信息。
 
 ## 支持深度
 

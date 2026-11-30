@@ -12,6 +12,7 @@ import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
 import { createLogReader } from './logs.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
+import { visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
 import { rulesStage } from './taskStage.ts';
 import { display } from './traceFields.ts';
@@ -32,6 +33,7 @@ const sourceSurface: Record<string, string> = { 'gemini-cli': 'Gemini CLI', 'ant
 const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI', vscode: '编辑器', cloud: '云端', browser: '浏览器' };
 const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 let sessions = new Map<string, Session>();
+let loggedFailure = '';
 const updated = (session: Session) => Math.floor(session.lastWriteAt ?? session.statusSince ?? session.startedAt ?? 0);
 function asTask(session: Session, parsed?: Activity): Task {
   const { status, statusSince, statusBasis } = resolveTaskStatus(session, parsed);
@@ -56,27 +58,38 @@ async function refresh() {
   try {
     const [{ sessions: upstream }, installed] = await Promise.all([poller.pollOnce(), detectedTools()]);
     const discovered = await logs.supplement(upstream);
+    const now = Date.now();
     const detected = new Set(installed.keys());
     for (const session of upstream) if (session.alive === true && provider[session.source]) detected.add(provider[session.source]);
-    const all = discovered.filter(session => detected.has(provider[session.source])).sort((left, right) => updated(right) - updated(left));
+    const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, updated(session), now))
+      .sort((left, right) => updated(right) - updated(left));
     const detailIds = new Set(all.slice(0, 15).map(session => session.id));
     const list = [...all].sort((left, right) => {
       const active = (session: Session) => Number(session.status === 'working' || session.status === 'needs-you');
       return active(right) - active(left) || updated(right) - updated(left);
     }).slice(0, 60);
     const activeSummarizer = summarizer;
-    activeSummarizer.retain(new Set(list.map(session => session.id)));
-    const tasks: Task[] = await Promise.all(list.map(async session => {
+    const observed = await Promise.all(list.map(async session => {
       const parsed = detailIds.has(session.id) ? await logs.read(session).catch(() => undefined) : undefined;
-      return activeSummarizer.decorate(asTask(session, parsed), parsed);
+      return { task: asTask(session, parsed), parsed };
     }));
-    tasks.sort((left, right) => statuses.indexOf(left.status) - statuses.indexOf(right.status) || right.updatedAt - left.updatedAt);
+    const visible = observed.filter(({ task }) => visibleSession(task.status, task.status === 'idle' ? task.statusSince ?? task.updatedAt : task.updatedAt, now));
+    activeSummarizer.retain(new Set(visible.map(({ task }) => task.id)));
+    const decorated = visible.map(({ task, parsed }) => activeSummarizer.decorate(task, parsed));
+    decorated.sort((left, right) => statuses.indexOf(left.status) - statuses.indexOf(right.status) || right.updatedAt - left.updatedAt);
     sessions = new Map(list.map(session => [session.id, session]));
     const tools: Snapshot['tools'] = (Object.keys(names) as ToolId[]).filter(id => detected.has(id)).map(id => {
-      const own = tasks.filter(task => task.tool === id);
+      const own = decorated.filter(task => task.tool === id);
       return { id, name: names[id], surfaces: [...new Set([...(installed.get(id) ?? []), ...own.map(task => task.surface).filter(value => value !== '来源未区分')])], counts: Object.fromEntries(statuses.map(status => [status, own.filter(task => task.status === status).length])) as Record<TaskStatus, number> };
     });
-    if (activeSummarizer === summarizer) parentPort?.postMessage({ kind: 'snapshot', body: { generatedAt: Date.now(), summarizer: summarizer.report(), tools, tasks } satisfies Snapshot });
+    if (activeSummarizer === summarizer) {
+      const summary = summarizer.report();
+      if (summary.lastFailure) {
+        const log = `${new Date(summary.lastFailure.at).toISOString()} ${summary.lastFailure.message}`;
+        if (log !== loggedFailure) { console.warn('AI 总结', log); loggedFailure = log; }
+      }
+      parentPort?.postMessage({ kind: 'snapshot', body: { generatedAt: Date.now(), summarizer: summary, tools, tasks: decorated } satisfies Snapshot });
+    }
   } catch (error) { console.error('Collection failed:', error); if (!sessions.size) parentPort?.postMessage({ kind: 'unavailable' }); }
   setTimeout(refresh, 2200);
 }
@@ -84,6 +97,7 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit }) => {
   if (kind === 'configure') {
     summarizer.dispose();
     summarizer = createSummarizer(config);
+    loggedFailure = '';
     return;
   }
   const send = (status: number, body: unknown) => parentPort?.postMessage({ kind: 'timeline', serial, status, body });

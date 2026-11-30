@@ -11,7 +11,7 @@ import { StatusDot } from "./components/ui";
 import { ApiSettings } from "./components/ApiSettings";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
-const MAX_IDLE_MS = 5 * 60 * 60 * 1000;
+const MAX_HISTORY_AGE_MS = 5 * 60 * 60 * 1000;
 const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus) => boolean }[] = [
   { id: "live", label: "未关闭", match: (s) => s !== "finished" },
   { id: "attention", label: "需关注", match: (s) => s === "needs-you" || s === "failed" },
@@ -48,10 +48,19 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("live");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("task"));
+  const summary = data?.summarizer;
+  const summaryLabel = summary?.mode !== "llm" ? "规则总结" : summary.error
+    ? (summary.succeeded ? "AI 总结部分回退" : "AI 总结异常") : "AI 总结";
+  const summaryHint = summary?.mode === "llm" ? [
+    summary.model,
+    summary.failed ? `${summary.failed} 条任务暂用规则总结` : undefined,
+    summary.lastFailure ? `最近一次失败：${summary.lastFailure.message} · ${ago(summary.lastFailure.at, now)}` : summary.error,
+  ].filter(Boolean).join("\n") : "规则提炼，未配置 LLM";
 
   const visible = useMemo(() => (data?.tasks ?? []).filter((task) => {
-    const idleSince = task.statusSince ?? task.updatedAt;
-    return task.status !== "idle" || idleSince <= 0 || now - idleSince <= MAX_IDLE_MS;
+    if (task.status === "working" || task.status === "needs-you") return true;
+    const at = task.status === "idle" ? task.statusSince ?? task.updatedAt : task.updatedAt;
+    return at <= 0 || now - at <= MAX_HISTORY_AGE_MS;
   }), [data, now]);
 
   const filtered = useMemo(() => {
@@ -126,9 +135,9 @@ export default function App() {
             <Search size={14} />
             <input id="q" placeholder="搜索任务、项目、请求…  /" value={query} onChange={(e) => setQuery(e.target.value)} />
           </div>
-          {data && (
-            <span className={`summ${data.summarizer.error ? " err" : ""}`} title={data.summarizer.error ?? (data.summarizer.mode === "llm" ? `总结模型：${data.summarizer.model ?? ""}` : "规则提炼，未配置 LLM")}>
-              <Sparkles size={12} />{data.summarizer.mode === "llm" ? `AI 总结${data.summarizer.error ? "异常" : ""}` : "规则总结"}
+          {summary && (
+            <span className={`summ${summary.error ? " err" : ""}`} title={summaryHint}>
+              <Sparkles size={12} />{summaryLabel}
             </span>
           )}
           <span className={`live${offline ? " off" : ""}`} title={snap.error}>

@@ -65,7 +65,11 @@ export type Task = {
 
 export type Snapshot = {
   generatedAt: number;
-  summarizer: { mode: "rules" | "llm"; model?: string; error?: string };
+  summarizer: {
+    mode: "rules" | "llm"; model?: string; error?: string;
+    succeeded?: number; failed?: number;
+    lastFailure?: { at: number; message: string }; lastSuccessMs?: number;
+  };
   tools: Tool[];
   tasks: Task[];
 };

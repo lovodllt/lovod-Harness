@@ -173,6 +173,7 @@ pre, code { font-family: var(--mono); }
 .tm-all { width: 28px; height: 28px; background: var(--sunken); color: var(--text-2); border: 1px solid var(--line); }
 .toolmark img { display: block; object-fit: contain; }
 .tm-codex, .tm-claude, .tm-gemini, .tm-dsh { background: var(--panel-2); border: 1px solid var(--line); }
+[data-theme="dark"] .tm-codex img { filter: invert(1); }
 
 /* status dots & pills */
 .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; display: inline-block; position: relative; }

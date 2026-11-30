@@ -23,7 +23,11 @@ export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 
   statusSince?: number; statusBasis?: string; waiting?: Waiting; headline: string; headlineSource: 'llm' | 'rules'; stage?: TaskStage; updatedAt: number;
 };
 export type Snapshot = {
-  generatedAt: number; summarizer: { mode: 'rules' | 'llm'; model?: string; error?: string };
+  generatedAt: number; summarizer: {
+    mode: 'rules' | 'llm'; model?: string; error?: string;
+    succeeded?: number; failed?: number;
+    lastFailure?: { at: number; message: string }; lastSuccessMs?: number;
+  };
   tools: { id: ToolId; name: string; surfaces: string[]; counts: Record<TaskStatus, number> }[]; tasks: Task[];
 };
 export const newStats = (): Stats => ({ commands: 0, commandsFailed: 0, filesChanged: 0, toolCalls: 0, subagents: 0, searches: 0 });

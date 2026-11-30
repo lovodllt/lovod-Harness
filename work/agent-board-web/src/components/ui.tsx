@@ -5,7 +5,7 @@ import {
 import type { StepKind, TaskStatus, ToolId } from "../types";
 import { STATUS_LABEL } from "../format";
 
-const toolIcon: Record<ToolId, string> = { codex: "codex", claude: "claude", gemini: "gemini", dsh: "deepseek" };
+const toolIcon: Record<ToolId, string> = { codex: "openai", claude: "claude", gemini: "gemini", dsh: "deepseek" };
 
 export function StatusDot({ status, pulse = true }: { status: TaskStatus; pulse?: boolean }) {
   return <span className={`dot dot-${status}${pulse && (status === "working" || status === "needs-you") ? " pulse" : ""}`} aria-hidden />;

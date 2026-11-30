@@ -7,7 +7,8 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as zlib from 'node:zlib';
 import { decodeDshTail } from './logs.ts';
-import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
+import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
+import { visibleSession } from './sessionVisibility.ts';
 import { newStats, type Activity, type Task } from './types.ts';
 
 const zstd = zlib as unknown as { zstdCompressSync(data: Buffer, options: object): Buffer; constants: { ZSTD_c_checksumFlag: number } };
@@ -61,7 +62,11 @@ test('LLM HTTP failure retains llm mode, returns rules and does not retry withou
   const llm = createSummarizer(config, async () => { calls++; return new Response(null, { status: 503 }); });
   llm.decorate(task('a'), activity('first'));
   await delay(0);
-  assert.deepEqual(llm.report(), { mode: 'llm', model: 'local-fixture', error: 'HTTP 503' });
+  const first = llm.report();
+  assert.equal(first.mode, 'llm');
+  assert.equal(first.error, 'HTTP 503');
+  assert.equal(first.failed, 1);
+  assert.equal(first.lastFailure?.message, 'HTTP 503');
   assert.equal(llm.decorate(task('a'), activity('first')).headlineSource, 'rules');
   assert.equal(calls, 1);
   llm.decorate(task('a'), activity('second'));
@@ -87,7 +92,8 @@ test('LLM times out and configuration defaults to rules when the example has no 
   const llm = createSummarizer(config, mockFetch, 10);
   llm.decorate(task('a'), activity('first'));
   for (let index = 0; index < 20 && !llm.report().error; index++) await delay(10);
-  assert.match(llm.report().error ?? '', /超时/);
+  assert.equal(DEFAULT_SUMMARY_TIMEOUT_MS, 20_000);
+  assert.equal(llm.report().error, '总结请求超时（10 毫秒）');
   assert.deepEqual(createSummarizer().report(), { mode: 'rules' });
   const dir = await mkdtemp(join(tmpdir(), 'agent-board-tests-'));
   try {
@@ -97,4 +103,31 @@ test('LLM times out and configuration defaults to rules when the example has no 
     const env = { BOARD_LLM_BASE_URL: 'http://localhost:1/v1/', BOARD_LLM_API_KEY: 'test-placeholder', BOARD_LLM_MODEL: 'local-fixture' };
     assert.deepEqual(await readSummarizerConfig(env, pathToFileURL(file)), config);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('one failed summary is reported separately from successful work', async () => {
+  const llm = createSummarizer(config, async (_input, options) => {
+    const input = JSON.parse(JSON.parse(String(options?.body)).messages[1].content);
+    return input.goal === 'fixture failure' ? new Response(null, { status: 503 })
+      : Response.json({ choices: [{ message: { content: '正在验证' } }] });
+  });
+  llm.decorate({ ...task('fail'), goal: 'fixture failure' }, activity('a'));
+  llm.decorate(task('ok'), activity('b'));
+  await delay(0);
+  assert.equal(llm.report().failed, 1);
+  assert.equal(llm.report().succeeded, 1);
+  assert.equal(llm.report().lastFailure?.message, 'HTTP 503');
+  llm.retain(new Set(['ok']));
+  assert.equal(llm.report().error, undefined);
+  assert.equal(llm.report().lastFailure?.message, 'HTTP 503');
+});
+
+test('old records in every inactive state expire without hiding active work', () => {
+  const now = 18000001;
+  for (const state of ['idle', 'finished', 'unknown', 'failed'] as const) {
+    assert.equal(visibleSession(state, 1, now), true);
+    assert.equal(visibleSession(state, 1, now + 1), false);
+  }
+  assert.equal(visibleSession('working', 1, now + 1), true);
+  assert.equal(visibleSession('needs-you', 1, now + 1), true);
 });
