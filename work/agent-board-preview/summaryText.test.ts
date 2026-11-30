@@ -21,6 +21,7 @@ test('summary strips a labeled list of weight fingerprints and its empty parenth
   assert.equal(summaryText('已完成 38 组，恢复 7 对，AP50 0.82，使用 model_12ab34ef.pt。', 100),
     '已完成 38 组，恢复 7 对，AP50 0.82，使用 model_12ab34ef.pt。');
   assert.equal(summarySentence('有。' + message), '两轮训练已经完成。');
+  assert.equal(summaryText('已经完成两个项目的测试数据整理和复核，后续需要补齐额外的交接材料。', 24), '已经完成两个项目的测试数据整理和复核');
 });
 
 test('rules preserve the meaningful result in the task list and stage', () => {

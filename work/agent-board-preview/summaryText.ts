@@ -26,7 +26,16 @@ export function summaryText(input: unknown, limit: number, multiline = false): s
     .replace(/(?<=\n|^)[ \t，、；,;：:·]+/gm, '')
     .replace(/\s+([。！？!?，、])/g, '$1')
     .trim();
-  return /[\p{L}\p{N}]/u.test(concise) ? display(concise, limit, multiline) : undefined;
+  if (!/[\p{L}\p{N}]/u.test(concise)) return;
+  const result = display(concise, limit, multiline);
+  if (!result) return;
+  if (!multiline && Array.from(concise).length > limit) {
+    const boundary = [...result.matchAll(/[，、；,;。]/g)].at(-1);
+    if (boundary && boundary.index >= limit / 2) {
+      return result.slice(0, boundary.index + (boundary[0] === '。' ? 1 : 0));
+    }
+  }
+  return result.replace(/[，、；,;：:·]+\s*$/u, '');
 }
 
 export function summarySentence(input: unknown, limit = SUMMARY_PROGRESS_LENGTH): string | undefined {
