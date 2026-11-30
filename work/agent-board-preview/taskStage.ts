@@ -1,29 +1,23 @@
 import type { Activity, Step, TaskStage, TaskStatus, Waiting } from './types.ts';
-import { display, fileLabel, sentence } from './traceFields.ts';
+import { display, fileLabel } from './traceFields.ts';
+import { SUMMARY_PROGRESS_LENGTH, SUMMARY_TASK_LENGTH, summarySentence, summaryText } from './summaryText.ts';
 
 type Phase = 'test' | 'train' | 'build' | 'edit' | 'search' | 'other';
 const stageLabels: Partial<Record<Phase, string>> = { test: '运行测试', train: '训练模型', build: '构建项目' };
 const noise = /^(?:运行程序：Shell|运行脚本：\w+ (?:脚本|内联脚本)|检查运行进程|检查监听与连接|查看后台命令输出|安排计划任务)/;
 const substantiveKinds = ['command', 'edit', 'search', 'read', 'agent', 'tool'];
 
-function resultSentence(value: string | undefined): string | undefined {
-  const text = display(value, 400, true)?.replace(/\*\*|`/g, '');
-  const parts = text?.split(/\n|(?<=[。！？!?])\s*/u).filter(part => part.trim()) ?? [];
-  const result = parts.find(part => !/^(?:有|是|对|好|可以|收到|是的|好的)[。！!。]?$/u.test(part.trim()));
-  return display(result, 150);
-}
-
 function reportedTask(steps: Step[]): string | undefined {
   const newestAction = steps.find(step => substantiveKinds.includes(step.kind));
   if (!newestAction) return;
   for (const step of steps) {
     if (step.kind !== 'message' || step.at > newestAction.at) continue;
-    const note = sentence(step.text, 150);
+    const note = summarySentence(step.text, 150);
     const action = note?.match(/^(?:我(?:现在|接下来|会|先|将|正在)+|接下来|现在|正在|先)\s*(.+)/u)?.[1];
     if (!action) continue;
     if (/回放/.test(action) && /例子|核对|检查|验证|测试|对比|复核/.test(action)) return '核对回放测试结果';
     if (/^(?:对比|评测|验证|核对|检查|测试|训练|修复|修改|整理|汇总|排查|跑)/.test(action)) {
-      return display(action.split(/[。！？]/, 1)[0], 70);
+      return summaryText(action.split(/[。！？]/, 1)[0], SUMMARY_TASK_LENGTH);
     }
   }
 }
@@ -85,27 +79,27 @@ export function rulesStage(status: TaskStatus, activity?: Activity, waiting?: Wa
   const planProgress = planTask ? `第 ${activePlan + 1}/${activity.plan!.length} 步` : undefined;
 
   if (status === 'needs-you') {
-    const task = display(planTask ?? (waiting?.reason === 'question' ? '等待用户回答' : waiting?.reason === 'permission' ? '等待用户审批' : '等待用户处理'), 70);
-    return { task, progress: display(waiting?.text, 150), at: recent.find(step => step.kind === 'approval' && step.state === 'running')?.at, source: 'rules' };
+    const task = summaryText(planTask ?? (waiting?.reason === 'question' ? '等待用户回答' : waiting?.reason === 'permission' ? '等待用户审批' : '等待用户处理'), SUMMARY_TASK_LENGTH);
+    return { task, progress: summaryText(waiting?.text, SUMMARY_PROGRESS_LENGTH), at: recent.find(step => step.kind === 'approval' && step.state === 'running')?.at, source: 'rules' };
   }
   if (activity.outcome && status !== 'working') {
     const label = activity.outcome === 'aborted' ? '最近一轮已中断' : activity.outcome === 'failed' ? '最近一轮执行失败' : '最近一轮已完成';
     return {
-      task: reported ?? (phase !== 'other' ? stageLabels[phase] ?? action?.title : undefined) ?? label,
-      progress: display(activity.failure ?? resultSentence(activity.lastMessage?.text) ?? progressEvidence ?? action?.title, 150),
+      task: summaryText(reported ?? (phase !== 'other' ? stageLabels[phase] ?? action?.title : undefined), SUMMARY_TASK_LENGTH) ?? label,
+      progress: summaryText(activity.failure, SUMMARY_PROGRESS_LENGTH) ?? summarySentence(activity.lastMessage?.text) ?? summaryText(progressEvidence ?? action?.title, SUMMARY_PROGRESS_LENGTH),
       at: activity.turn?.endedAt ?? action?.at, source: 'rules',
     };
   }
   const latest = activity.lastMessage?.at ?? 0;
-  const line = sentence(activity.lastMessage?.text, 150);
+  const line = summarySentence(activity.lastMessage?.text);
   const waitingStage = status === 'working' && line && latest >= (action?.at ?? since)
     ? /^\s*(?:我|目前|当前|现在)*\s*正在\s*(?:等待|等候|等)(?:后台|本轮)?\s*(训练|测试|评测)/.exec(line)?.[1]
     : undefined;
   if (!planTask && !action && !waitingStage && !reported) return;
-  const task = display(planTask ?? (waitingStage ? '等待' + waitingStage + '结果' : stageLabels[phase] ?? reported ?? action?.title), 70);
+  const task = summaryText(planTask ?? (waitingStage ? '等待' + waitingStage + '结果' : stageLabels[phase] ?? reported ?? action?.title), SUMMARY_TASK_LENGTH);
   const label = action && (planTask || stageLabels[phase]) && action.title !== task ? action.title : undefined;
   const state = action?.state === 'running' ? '已启动' : action?.state === 'failed' ? '最近一次操作失败' : action ? '最近完成的动作' : undefined;
-  const progress = display([planProgress, waitingStage ? line : label ?? (planTask ? undefined : state), progressEvidence].filter(Boolean).join(' · '), 150)
-    ?? (reported ? resultSentence(activity.lastMessage?.text) : undefined);
+  const progress = summaryText([planProgress, waitingStage ? line : label ?? (planTask ? undefined : state), progressEvidence].filter(Boolean).join(' · '), SUMMARY_PROGRESS_LENGTH)
+    ?? (reported ? summarySentence(activity.lastMessage?.text) : undefined);
   return { task, progress, at: waitingStage ? latest : action?.at ?? planStep?.at ?? (reported ? latest : undefined), source: 'rules' };
 }

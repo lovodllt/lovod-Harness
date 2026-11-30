@@ -1,5 +1,6 @@
 import { argsOf, arr, clockMs, commandResult, commandText, content, cut, describeCommand, describeTool, display, duration, durationLabel, editAction, num, obj, scriptActions, sentence, stripContext, time } from './traceFields.ts';
 import { replayGeminiMessages } from './geminiReplay.ts';
+import { summarySentence, summaryText } from './summaryText.ts';
 import { newStats, type Activity, type FileChange, type Step, type TaskStatus, type Waiting } from './types.ts';
 
 type Wire = Record<string, any>;
@@ -612,28 +613,29 @@ export function parseGeminiCli(raw: string, truncated = false): Activity {
 
 const labels: Record<TaskStatus, string> = { working: '工作中', 'needs-you': '等待你处理', idle: '空闲', finished: '已结束', failed: '失败', unknown: '状态未知' };
 export function rulesHeadline(status: TaskStatus, activity?: Activity, waiting?: Waiting, title?: string): string {
+  const headline = (text: string) => summaryText(text, 40) ?? labels[status];
   if (status === 'needs-you') {
     const verb = waiting?.reason === 'permission' ? '等你批准' : waiting?.reason === 'question' ? '等你回答' : '等你处理';
-    return cut(waiting?.text ? `${verb}：${waiting.text.replace(/^(?:等你批准|等你回答|等你处理)：\s*/, '')}` : verb, 40);
+    return headline(waiting?.text ? `${verb}：${waiting.text.replace(/^(?:等你批准|等你回答|等你处理)：\s*/, '')}` : verb);
   }
   if (!activity || activity.depth === 'session-only') return `${labels[status]}（该工具暂无执行细节）`;
   if (activity.current && status === 'working') {
     const current = activity.current;
-    if (current.kind === 'edit' && (current.paths?.length ?? 0) > 1) return cut(`正在修改 ${current.paths!.length} 个文件：${current.paths![0].split('/').at(-1)} 等`, 40);
-    return cut(`正在${current.title}`, 40);
+    if (current.kind === 'edit' && (current.paths?.length ?? 0) > 1) return headline(`正在修改 ${current.paths!.length} 个文件：${current.paths![0].split('/').at(-1)} 等`);
+    return headline(`正在${current.title}`);
   }
   const active = activity.plan?.findIndex(step => step.status === 'active') ?? -1;
-  if (active >= 0 && !activity.outcome && status === 'working') return cut(`第 ${active + 1}/${activity.plan!.length} 步 · ${activity.plan![active].text}`, 40);
+  if (active >= 0 && !activity.outcome && status === 'working') return headline(`第 ${active + 1}/${activity.plan!.length} 步 · ${activity.plan![active].text}`);
   const latestAction = activity.steps.find(step => actionKinds.has(step.kind) && (step.state === 'done' || step.state === 'failed'));
   if (status !== 'working') {
     if (activity.outcome === 'aborted') return '最近一轮已中断';
-    if (activity.outcome === 'failed' || status === 'failed') return cut(`失败：${activity.failure ?? activity.steps.find(step => step.state === 'failed' && step.kind !== 'turn')?.title ?? sentence(activity.lastMessage?.text) ?? '本轮未完成'}`, 40);
-    if (activity.outcome === 'done') return cut(`${status === 'unknown' ? '最近一轮完成' : '已完成'}：${sentence(activity.lastMessage?.text) ?? latestAction?.title ?? '本轮处理'}`, 40);
+    if (activity.outcome === 'failed' || status === 'failed') return headline(`失败：${activity.failure ?? activity.steps.find(step => step.state === 'failed' && step.kind !== 'turn')?.title ?? summarySentence(activity.lastMessage?.text) ?? '本轮未完成'}`);
+    if (activity.outcome === 'done') return headline(`${status === 'unknown' ? '最近一轮完成' : '已完成'}：${summarySentence(activity.lastMessage?.text) ?? latestAction?.title ?? '本轮处理'}`);
   }
   if (status === 'working' && activity.lastMessage && (!latestAction || /^运行脚本：\w+ (?:内联脚本|脚本)$/.test(latestAction.title))) {
-    const progress = sentence(activity.lastMessage.text, 36);
-    if (progress) return cut(`最新说明：${progress}`, 40);
+    const progress = summarySentence(activity.lastMessage.text, 36);
+    if (progress) return headline(`最新说明：${progress}`);
   }
-  const last = latestAction?.title ?? sentence(activity.lastMessage?.text) ?? sentence(activity.goal) ?? display(title, 35);
-  return cut((status === 'working' ? '工作中 · 最近：' : `${labels[status]} · 上次：`) + (last ?? '未记录具体操作'), 40);
+  const last = latestAction?.title ?? summarySentence(activity.lastMessage?.text) ?? summarySentence(activity.goal) ?? summaryText(title, 35);
+  return headline((status === 'working' ? '工作中 · 最近：' : `${labels[status]} · 上次：`) + (last ?? '未记录具体操作'));
 }

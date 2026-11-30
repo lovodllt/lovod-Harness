@@ -13,11 +13,11 @@ function NowCard({ task, now }: { task: Task; now: number }) {
     <div className={`card now st-${task.status}`}>
       <div className="stage-field">
         <div className="card-label"><Target size={13} />当前任务{task.stage?.source === "llm" && <span className="llm-tag"><Sparkles size={10} />AI 总结</span>}</div>
-        <div className="now-headline">{task.stage?.task ?? cur?.title ?? "暂无可确认的阶段任务"}</div>
+        <div className="now-headline">{task.stage?.task ?? "暂无可确认的阶段任务"}</div>
       </div>
       <div className="stage-field stage-progress">
         <div className="card-label"><Activity size={13} />当前进度{task.stage?.at !== undefined && <span className="muted">{ago(task.stage.at, now)}更新</span>}</div>
-        <div className="stage-value">{task.stage?.progress ?? cur?.detail ?? "日志暂未给出具体进度"}</div>
+        <div className="stage-value">{task.stage?.progress ?? "日志暂未给出具体进度"}</div>
       </div>
 
       {task.waiting && (
