@@ -1,0 +1,184 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli, rulesHeadline } from './activities.ts';
+import { describeCommand, describeTool, outputTail } from './traceFields.ts';
+
+const epoch = 1796000000000;
+const stamp = (offset: number) => new Date(epoch + offset).toISOString();
+const jsonl = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n');
+const codex = (offset: number, payload: Record<string, unknown>, type = 'event_msg') => ({ timestamp: stamp(offset), ordinal: offset, type, payload });
+
+test('§4.2 semantic titles name the action and object', () => {
+  assert.equal(describeCommand('pytest -q tests/').title, '跑测试 pytest tests/');
+  assert.equal(describeCommand('rg -n "foo" src').title, '搜索代码 "foo"');
+  assert.equal(describeCommand('sed -n 1,80p a.ts').title, '查看 a.ts');
+  assert.equal(describeCommand('cat README').title, '查看 README');
+  assert.equal(describeCommand('npm install').title, '安装依赖 npm install');
+  assert.equal(describeTool('apply_patch', '*** Update File: activities.ts\n+hi\n*** Update File: app.js\n-old').title, '修改 activities.ts、app.js');
+  assert.equal(describeTool('spawn_agent', { message: '核对实验结果' }).title, '启动子 Agent：核对实验结果');
+  assert.equal(describeTool('web.search', { query: 'agent dashboard github' }).title, '检索："agent dashboard github"');
+});
+
+test('Codex merges native and function events, extracts edits, plan, token usage and completed result', () => {
+  const command = ['bash', '-lc', 'pytest -q tests/'];
+  const events = [
+    codex(0, { type: 'task_started', turn_id: 'turn-a', started_at: epoch / 1000, model_context_window: 1000 }),
+    codex(1, { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<INSTRUCTIONS>ignore</INSTRUCTIONS>\n[Image #1]\n运行测试' }, { type: 'input_image', image_url: 'data:image/secret' }] }, 'response_item'),
+    codex(2, { type: 'function_call', name: 'update_plan', call_id: 'plan-a', arguments: JSON.stringify({ plan: [{ step: '跑测试', status: 'in_progress' }, { step: '修复失败', status: 'pending' }] }) }, 'response_item'),
+    codex(3, { type: 'function_call', name: 'exec_command', call_id: 'command-a', arguments: JSON.stringify({ cmd: 'pytest -q tests/', workdir: '/fixture' }) }, 'response_item'),
+    codex(4, { type: 'item_started', turn_id: 'turn-a', started_at_ms: epoch + 4, item: { type: 'CommandExecution', id: 'exec-native', command, cwd: '/fixture' } }),
+    codex(704, { type: 'item_completed', turn_id: 'turn-a', started_at_ms: epoch + 4, completed_at_ms: epoch + 704, item: { type: 'CommandExecution', id: 'exec-native', command, cwd: '/fixture', exit_code: 1, stderr: 'E AssertionError\n3 failed, 6 passed' } }),
+    codex(705, { type: 'function_call_output', call_id: 'command-a', output: 'Process exited with code 1\nOutput:\nE AssertionError\n3 failed, 6 passed' }, 'response_item'),
+    codex(710, { type: 'item_completed', item: { type: 'FileChange', id: 'edit-1', status: 'completed', changes: { '/fixture/a.ts': { type: 'update', unified_diff: '@@\n-old\n+fixed' }, '/fixture/b.ts': { type: 'add', content: 'hello' } } } }),
+    codex(711, { type: 'function_call', name: 'spawn_agent', call_id: 'agent-a', arguments: '{"message":"复查失败用例"}' }, 'response_item'),
+    codex(712, { type: 'function_call_output', call_id: 'agent-a', output: '{"agent_id":"child-1"}' }, 'response_item'),
+    codex(713, { turn_id: 'turn-a', usage: { input_tokens: 250 }, turn_token_usage: { input_tokens: 320, output_tokens: 73 } }, 'token_usage_record'),
+    codex(720, { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: '已修复断言。复测待确认。' }] }, 'response_item'),
+    codex(721, { type: 'task_complete', turn_id: 'turn-a', last_agent_message: '已修复断言。复测待确认。' }),
+  ];
+  const parsed = parseCodex(jsonl(events));
+  assert.equal(parsed.depth, 'full');
+  assert.equal(parsed.goal, '运行测试');
+  assert.equal(parsed.steps.filter(step => step.command).length, 1);
+  const [commandStep] = parsed.steps.filter(step => step.kind === 'command');
+  assert.equal(commandStep.id, 'call:command-a');
+  assert.equal(commandStep.at, epoch + 3);
+  assert.equal(commandStep.durationMs, 700);
+  assert.equal(commandStep.exitCode, 1);
+  assert.equal(commandStep.state, 'failed');
+  assert.match(commandStep.detail!, /退出码 1 · 3 个测试失败/);
+  assert.match(commandStep.output!, /AssertionError/);
+  assert.equal(parsed.steps.filter(step => step.kind === 'message').length, 1);
+  assert.deepEqual(parsed.files, [{ path: '/fixture/a.ts', op: 'modify' }, { path: '/fixture/b.ts', op: 'add' }]);
+  assert.deepEqual(parsed.steps.find(step => step.kind === 'edit')?.diff, { added: 2, removed: 1 });
+  assert.equal(parsed.stats.commandsFailed, 1);
+  assert.equal(parsed.stats.subagents, 1);
+  assert.deepEqual(parsed.tokens, { input: 320, output: 73, contextPct: 25 });
+  assert.equal(rulesHeadline('idle', parsed), '已完成：已修复断言。');
+  const working = parseCodex(jsonl(events.slice(0, 4)));
+  assert.equal(rulesHeadline('working', working), '正在跑测试 pytest tests/');
+  assert.equal(rulesHeadline('working', parseCodex(jsonl(events.slice(0, 3)))), '第 1/2 步 · 跑测试');
+});
+
+test('Codex groups waits and links a background poll to the command and its result', () => {
+  const events = [codex(0, { type: 'task_started', turn_id: 't' })];
+  for (let index = 0; index < 6; index++) {
+    events.push(codex(index * 30000 + 1, { type: 'function_call', namespace: 'clock', name: 'sleep', arguments: '{"duration_ms":30000}', call_id: `sleep-${index}` }, 'response_item'));
+    events.push(codex((index + 1) * 30000 + 1, { type: 'function_call_output', output: 'OK', call_id: `sleep-${index}` }, 'response_item'));
+  }
+  events.push(
+    codex(180002, { type: 'function_call', name: 'exec_command', call_id: 'run', arguments: '{"cmd":"npm test"}' }, 'response_item'),
+    codex(180004, { type: 'function_call_output', call_id: 'run', output: 'Process running with session ID 22\nOutput:\nstarting' }, 'response_item'),
+    codex(180005, { type: 'function_call', name: 'write_stdin', call_id: 'poll', arguments: '{"session_id":22}' }, 'response_item'),
+    codex(180255, { type: 'function_call_output', call_id: 'poll', output: 'Process exited with code 0\nOutput:\npassed' }, 'response_item'),
+  );
+  const parsed = parseCodex(jsonl(events));
+  const wait = parsed.steps.find(step => step.count === 6);
+  assert.equal(wait?.title, '等待 · ×6 · 共 3 分');
+  assert.equal(wait?.durationMs, 180000);
+  assert.match(parsed.steps.find(step => step.id === 'call:poll')?.title ?? '', /查看后台命令输出：跑测试 npm test/);
+  assert.equal(parsed.steps.find(step => step.id === 'call:run')?.exitCode, 0);
+  assert.equal(parsed.steps.find(step => step.id === 'call:run')?.output, 'passed');
+  assert.equal(parsed.current, undefined);
+});
+
+test('Codex expands a tool script and matches the underlying native command once', () => {
+  const parsed = parseCodex(jsonl([
+    codex(1, { type: 'custom_tool_call', name: 'exec', call_id: 'tool-script', input: 'await Promise.all([\ntools.exec_command({cmd:"cat a.ts"}),\ntools.web__run({search_query:[{q:"Vite SPA"}]})\n]);' }, 'response_item'),
+    codex(2, { type: 'item_completed', item: { type: 'CommandExecution', id: 'native-a', command: ['bash', '-lc', 'cat a.ts'], exit_code: 0, stdout: 'export {}' } }),
+    codex(3, { type: 'item_completed', item: { type: 'McpToolCall', id: 'native-b', tool: 'web__run', arguments: { search_query: [{ q: 'Vite SPA' }] }, status: 'completed' } }),
+    codex(4, { type: 'custom_tool_call_output', call_id: 'tool-script', output: 'Script completed' }, 'response_item'),
+  ]));
+  assert.deepEqual(parsed.steps.map(step => step.title).sort(), ['查看 a.ts', '检索："Vite SPA"'].sort());
+  assert.equal(parsed.steps.find(step => step.kind === 'read')?.output, 'export {}');
+});
+
+test('Antigravity pairs adjacent indexed GENERIC results with a batch of distinct tools', () => {
+  const row = (step_index: number, type: string, value: object = {}) => ({ step_index, type, source: 'MODEL', status: 'DONE', created_at: stamp(step_index * 1000), ...value });
+  const parsed = parseAntigravity(jsonl([
+    row(0, 'USER_INPUT', { content: '检查并修改配置' }),
+    row(1, 'PLANNER_RESPONSE', { input_tokens: 15, output_tokens: 3, tool_calls: [{ name: 'read_file', args: { Path: '/fixture/config.ts' } }, { name: 'run_command', args: { CommandLine: 'pytest -q tests/' } }] }),
+    row(2, 'GENERIC', { content: 'Showing lines 1-8\nconfig' }),
+    row(3, 'GENERIC', { content: `Created At: ${stamp(2000)}\nCompleted At: ${stamp(3100)}\nCommand exited with code 2.\n\nCommand output:\n2 failed` }),
+    row(4, 'PLANNER_RESPONSE', { tool_calls: [{ name: 'write_file', args: { Path: '/fixture/config.ts', Content: 'fixed' } }] }),
+    row(5, 'GENERIC', { content: 'Wrote file' }),
+    row(6, 'PLANNER_RESPONSE', { content: '已写入配置。' }),
+  ]));
+  assert.equal(parsed.depth, 'full');
+  assert.equal(parsed.goal, '检查并修改配置');
+  assert.equal(parsed.stats.filesChanged, 1);
+  assert.equal(parsed.stats.commandsFailed, 1);
+  assert.equal(parsed.steps.find(step => step.kind === 'read')?.title, '查看 config.ts');
+  assert.equal(parsed.steps.find(step => step.kind === 'command')?.durationMs, 1100);
+  assert.equal(parsed.steps.find(step => step.kind === 'command')?.exitCode, 2);
+  assert.equal(parsed.lastMessage?.text, '已写入配置。');
+  assert.equal(parseAntigravity(jsonl([row(1, 'USER_INPUT', { content: '仅对话' })])).depth, 'partial');
+});
+
+test('Claude pairs tool_use/tool_result without treating tool results as user turns', () => {
+  const rows = [
+    { type: 'user', uuid: 'u', timestamp: stamp(0), message: { role: 'user', content: '<system-reminder>hidden</system-reminder>修复 API' } },
+    { type: 'assistant', uuid: 'a', timestamp: stamp(1), message: { role: 'assistant', stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 'bash', name: 'Bash', input: { command: 'npm test' } },
+      { type: 'tool_use', id: 'edit', name: 'Edit', input: { file_path: '/fixture/api.ts', old_string: 'old', new_string: 'new' } },
+      { type: 'tool_use', id: 'grep', name: 'Grep', input: { pattern: 'api', path: '/fixture' } },
+      { type: 'tool_use', id: 'task', name: 'Task', input: { description: '审查路由' } },
+    ] } },
+    { type: 'user', uuid: 'r1', timestamp: stamp(2), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'bash', content: '2 failed', is_error: true }] }, toolUseResult: { exitCode: 1 } },
+    { type: 'user', uuid: 'r2', timestamp: stamp(3), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'edit', content: 'OK' }, { type: 'tool_result', tool_use_id: 'grep', content: 'api.ts' }, { type: 'tool_result', tool_use_id: 'task', content: '结果' }] } },
+    { type: 'assistant', uuid: 'final', timestamp: stamp(4), message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: '已修改路由。' }] } },
+  ];
+  const parsed = parseClaude(jsonl(rows));
+  assert.equal(parsed.depth, 'full');
+  assert.equal(parsed.goal, '修复 API');
+  assert.equal(parsed.stats.commandsFailed, 1);
+  assert.equal(parsed.stats.filesChanged, 1);
+  assert.equal(parsed.stats.subagents, 1);
+  assert.equal(parsed.steps.filter(step => step.kind === 'user').length, 1);
+  assert.equal(parsed.steps.find(step => step.id === 'call:bash')?.exitCode, 1);
+  assert.equal(parsed.outcome, 'done');
+});
+
+test('DSH pairs v4 calls and approval decisions; a pending approval carries the operation', () => {
+  const event = (seq: number, type: string, data: Record<string, unknown>) => ({ seq, type, time: epoch + seq, data });
+  const rows = [
+    event(1, 'turn/start', { turn: 1 }),
+    event(2, 'user/message', { content: [{ type: 'text', text: '跑测试' }] }),
+    event(3, 'tool/call', { turn: 1, step: 1, callId: 'shell-1', name: 'bash', arguments: '{"command":"npm test"}' }),
+    event(4, 'approval/asked', { id: 'permission-1', callId: 'shell-1' }),
+  ];
+  const waiting = parseDsh(jsonl(rows));
+  assert.deepEqual(waiting.waiting, { reason: 'permission', text: '跑测试 npm test' });
+  assert.equal(rulesHeadline('needs-you', waiting, waiting.waiting), '等你批准：跑测试 npm test');
+  rows.push(event(5, 'approval/decided', { id: 'permission-1', outcome: 'approved' }));
+  rows.push(event(6, 'tool/result', { message: { toolCallId: 'shell-1', isError: false, content: [{ type: 'text', text: 'Command exited with code 0.\nOutput:\npassed' }] } }));
+  rows.push(event(7, 'turn/end', { turn: 1, reason: { kind: 'completed' } }));
+  const parsed = parseDsh(jsonl(rows));
+  assert.equal(parsed.depth, 'partial');
+  assert.equal(parsed.waiting, undefined);
+  assert.equal(parsed.steps.filter(step => step.kind === 'approval').length, 1);
+  assert.equal(parsed.steps.find(step => step.kind === 'command')?.output, 'passed');
+});
+
+test('Gemini CLI reads JSONL message updates and call results with partial depth', () => {
+  const rows = [
+    { sessionId: 's', projectHash: 'p', startTime: stamp(0) },
+    { id: 'u', type: 'user', timestamp: stamp(1), content: [{ text: '核对入口' }] },
+    { id: 'm', type: 'gemini', timestamp: stamp(2), toolCalls: [{ id: 'file', name: 'read_file', args: { file_path: '/fixture/README.md' }, status: 'executing' }] },
+    { $set: { 'messages.1.toolCalls': [{ id: 'file', name: 'read_file', args: { file_path: '/fixture/README.md' }, status: 'success', result: [{ functionResponse: { response: { output: '入口说明' } } }] }] } },
+    { id: 'f', type: 'gemini', timestamp: stamp(4), content: '已核对。' },
+  ];
+  const parsed = parseGeminiCli(jsonl(rows));
+  assert.equal(parsed.depth, 'partial');
+  assert.equal(parsed.steps.find(step => step.kind === 'read')?.output, '入口说明');
+  assert.equal(parsed.steps.find(step => step.kind === 'read')?.state, 'done');
+  assert.equal(parsed.outcome, 'done');
+});
+
+test('output caps UTF-8 bytes and lines and preserves an early failure', () => {
+  const text = outputTail(['Assertion error: important', ...Array.from({ length: 100 }, (_, index) => `${index} ${'日志'.repeat(80)}`)].join('\n'), true)!;
+  assert.ok(Buffer.byteLength(text) <= 4096);
+  assert.ok(text.split('\n').length <= 40);
+  assert.match(text, /Assertion error/);
+  assert.match(text, /99 日志/);
+});

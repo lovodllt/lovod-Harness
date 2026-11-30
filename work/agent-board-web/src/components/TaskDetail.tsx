@@ -1,0 +1,176 @@
+import {
+  Bot, Coins, FileDiff, FolderOpen, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
+} from "lucide-react";
+import type { Task, Timeline } from "../types";
+import { ago, basename, compactNumber, DEPTH_LABEL, dirname, duration, TOOL_META } from "../format";
+import { StateIcon, StatusPill, ToolMark } from "./ui";
+import { TimelineView } from "./Timeline";
+import type { Live } from "../api";
+
+function NowCard({ task, now }: { task: Task; now: number }) {
+  const cur = task.current;
+  return (
+    <div className={`card now st-${task.status}`}>
+      <div className="stage-field">
+        <div className="card-label"><Target size={13} />当前任务{task.stage?.source === "llm" && <span className="llm-tag"><Sparkles size={10} />AI 总结</span>}</div>
+        <div className="now-headline">{task.stage?.task ?? cur?.title ?? "暂无可确认的阶段任务"}</div>
+      </div>
+      <div className="stage-field stage-progress">
+        <div className="card-label"><Activity size={13} />当前进度{task.stage?.at !== undefined && <span className="muted">{ago(task.stage.at, now)}更新</span>}</div>
+        <div className="stage-value">{task.stage?.progress ?? cur?.detail ?? "日志暂未给出具体进度"}</div>
+      </div>
+
+      {task.waiting && (
+        <div className="waiting-box">
+          <ShieldAlert size={15} />
+          <div>
+            <div className="wb-title">{task.waiting.reason === "permission" ? "需要你批准" : task.waiting.reason === "question" ? "需要你回答" : "需要你处理"}</div>
+            {task.waiting.text && <pre className="wb-text">{task.waiting.text}</pre>}
+            <div className="muted small">请到 {TOOL_META[task.tool].name} {task.surface} 中处理</div>
+          </div>
+        </div>
+      )}
+
+      {cur && (
+        <div className="current-step">
+          <StateIcon state={cur.state} size={14} />
+          <div className="cs-main">
+            <div className="cs-title">{cur.title}</div>
+            {cur.command && <code className="cs-cmd">{cur.command}</code>}
+          </div>
+          <span className="cs-dur">{cur.state === "running" ? duration(now - cur.at) : duration(cur.durationMs)}</span>
+        </div>
+      )}
+
+      <div className="now-foot">
+        {task.turn && (
+          <span>
+            {task.turn.index ? `第 ${task.turn.index} 轮 · ` : "本轮 · "}
+            {task.turn.endedAt
+              ? `用时 ${duration(task.turn.endedAt - task.turn.startedAt)}，${ago(task.turn.endedAt, now)}结束`
+              : `已进行 ${duration(now - task.turn.startedAt)}`}
+          </span>
+        )}
+        {task.statusBasis && <span className="basis" title={task.statusBasis}><Info size={11} />{task.statusBasis}</span>}
+      </div>
+    </div>
+  );
+}
+
+function PlanCard({ task }: { task: Task }) {
+  if (!task.plan?.length) return null;
+  const done = task.plan.filter((p) => p.status === "done").length;
+  return (
+    <div className="card">
+      <div className="card-label">计划 <span className="muted">{done}/{task.plan.length} 完成</span></div>
+      <div className="plan-bar"><span style={{ width: `${(done / task.plan.length) * 100}%` }} /></div>
+      <ol className="plan">
+        {task.plan.map((p, i) => (
+          <li key={i} className={`plan-${p.status}`}>
+            <span className="plan-idx">{p.status === "done" ? "✓" : i + 1}</span>
+            <span>{p.text}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+function StatsCard({ task }: { task: Task }) {
+  const s = task.stats;
+  const items = [
+    { icon: Terminal, label: "命令", value: s.commands, sub: s.commandsFailed ? `${s.commandsFailed} 失败` : undefined, bad: s.commandsFailed > 0 },
+    { icon: FileDiff, label: "文件", value: s.filesChanged },
+    { icon: Puzzle, label: "工具", value: s.toolCalls },
+    { icon: Globe, label: "检索", value: s.searches },
+    { icon: Bot, label: "子 Agent", value: s.subagents },
+  ];
+  return (
+    <div className="card">
+      <div className="card-label">本轮统计</div>
+      <div className="stats">
+        {items.map((it) => (
+          <div key={it.label} className={`stat${it.value ? "" : " zero"}`}>
+            <it.icon size={13} />
+            <b>{it.value}</b>
+            <span>{it.label}</span>
+            {it.sub && <em className={it.bad ? "c-failed" : ""}>{it.sub}</em>}
+          </div>
+        ))}
+      </div>
+      {task.tokens && (
+        <div className="tokens">
+          <Coins size={12} />
+          <span>输入 {compactNumber(task.tokens.input)}</span>
+          <span>输出 {compactNumber(task.tokens.output)}</span>
+          {task.tokens.contextPct != null && (
+            <span className="ctx" title="上下文占用">
+              上下文 <span className="ctx-bar"><i style={{ width: `${Math.min(100, task.tokens.contextPct)}%` }} className={task.tokens.contextPct > 80 ? "hot" : ""} /></span>
+              {Math.round(task.tokens.contextPct)}%
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const OP_LABEL = { add: "新增", modify: "修改", delete: "删除", unknown: "改动" } as const;
+
+function FilesCard({ task }: { task: Task }) {
+  if (!task.files?.length) return null;
+  return (
+    <div className="card">
+      <div className="card-label">本轮改过的文件 <span className="muted">{task.files.length}</span></div>
+      <ul className="files">
+        {task.files.map((f) => (
+          <li key={f.path} title={f.path}>
+            <span className={`op op-${f.op}`}>{OP_LABEL[f.op]}</span>
+            <span className="fname">{basename(f.path)}</span>
+            <span className="fdir">{dirname(f.path)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function TaskDetail({ task, timeline, now }: { task: Task; timeline: Live<Timeline>; now: number }) {
+  return (
+    <article className="detail">
+      <header className="detail-head">
+        <ToolMark tool={task.tool} size={34} />
+        <div className="dh-main">
+          <h2>{task.title}</h2>
+          <div className="dh-meta">
+            <StatusPill status={task.status} />
+            <span>{TOOL_META[task.tool].name} · {task.surface}</span>
+            {task.cwd && <span className="dh-cwd" title={task.cwd}><FolderOpen size={12} />{task.cwd}</span>}
+            <span className={`depth depth-${task.depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[task.depth]}</span>
+            <span className="muted">更新于 {ago(task.updatedAt, now)}</span>
+          </div>
+        </div>
+      </header>
+
+      <div className="detail-body">
+        <div className="overview">
+          <NowCard task={task} now={now} />
+          <PlanCard task={task} />
+          <StatsCard task={task} />
+          <FilesCard task={task} />
+          {task.depth === "session-only" && (
+            <div className="card hint">
+              <Info size={13} /> 这个工具目前只能读到会话级状态，暂时拿不到命令、文件等执行细节。
+            </div>
+          )}
+        </div>
+        <TimelineView
+          steps={timeline.data?.steps ?? []}
+          truncated={timeline.data?.truncated ?? false}
+          loading={timeline.loading}
+          now={now}
+        />
+      </div>
+    </article>
+  );
+}

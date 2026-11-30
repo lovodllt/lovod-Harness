@@ -1,0 +1,98 @@
+import { parentPort } from 'node:worker_threads';
+import { createAntigravityAppAdapter } from '../agent-lookout/src/collector/adapters/antigravity/app/index.ts';
+import { createAntigravityAdapter } from '../agent-lookout/src/collector/adapters/antigravity/cli/index.ts';
+import { createClaudeCodeAdapter } from '../agent-lookout/src/collector/adapters/claude-code/index.ts';
+import { createCodexAdapter } from '../agent-lookout/src/collector/adapters/codex/index.ts';
+import { createDeepseekHarnessAdapter } from '../agent-lookout/src/collector/adapters/deepseek-harness/index.ts';
+import { createGeminiCliAdapter } from '../agent-lookout/src/collector/adapters/gemini-cli/index.ts';
+import { createEventStore } from '../agent-lookout/src/collector/eventStore.ts';
+import { createHistoryStore } from '../agent-lookout/src/collector/historyStore.ts';
+import { createPoller } from '../agent-lookout/src/collector/poller.ts';
+import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
+import { rulesHeadline } from './activities.ts';
+import { createLogReader } from './logs.ts';
+import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
+import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
+import { rulesStage } from './taskStage.ts';
+import { display } from './traceFields.ts';
+import { detectedTools } from './tools.ts';
+import { newStats, type Activity, type Snapshot, type Task, type ToolId, type TaskStatus, type Waiting } from './types.ts';
+
+const env = { ...process.env, AGENT_LOOKOUT_CLAUDE_FEED: 'off', AGENT_LOOKOUT_WAITING_TEXT: 'off', AGENT_LOOKOUT_LAST_MESSAGE: 'off', AGENT_LOOKOUT_ANSWER: 'off', AGENT_LOOKOUT_STOP: 'off' };
+const logs = createLogReader(env);
+const claude = createClaudeCodeAdapter({ env });
+let summarizer = createSummarizer(await readSummarizerConfig());
+const poller = createPoller({ adapters: [
+  createCodexAdapter({ env, io: logs.io }), createGeminiCliAdapter({ env, io: logs.io }), createAntigravityAppAdapter({ env }),
+  createAntigravityAdapter({ env }), claude, createDeepseekHarnessAdapter({ env, io: logs.io }),
+], events: createEventStore(80), history: createHistoryStore(30), intervalMs: 2400 });
+const provider: Record<string, ToolId> = { codex: 'codex', 'claude-code': 'claude', 'gemini-cli': 'gemini', 'antigravity-cli': 'gemini', 'antigravity-app': 'gemini', 'deepseek-harness': 'dsh' };
+const names = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', dsh: 'DSH' } as const;
+const sourceSurface: Record<string, string> = { 'gemini-cli': 'Gemini CLI', 'antigravity-cli': 'Antigravity CLI', 'antigravity-app': 'Antigravity 桌面端' };
+const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI', vscode: '编辑器', cloud: '云端', browser: '浏览器' };
+const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
+let sessions = new Map<string, Session>();
+const updated = (session: Session) => Math.floor(session.lastWriteAt ?? session.statusSince ?? session.startedAt ?? 0);
+function asTask(session: Session, parsed?: Activity): Task {
+  const { status, statusSince, statusBasis } = resolveTaskStatus(session, parsed);
+  const waitingReason = session.waitingReason === 'permission' || session.waitingReason === 'question' ? session.waitingReason : 'other';
+  let waiting: Waiting | undefined;
+  if (status === 'needs-you') {
+    const sample = parsed?.waiting?.text ?? display(session.waitingText ?? session.waitingDetail, 240)
+      ?? parsed?.current?.title;
+    waiting = { reason: parsed?.waiting?.reason ?? waitingReason, text: sample };
+  }
+  const current = status === 'working' ? parsed?.current : undefined;
+  const title = display(session.name, 220) ?? '未命名会话';
+  return {
+    id: session.id, tool: provider[session.source], title, surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
+    project: session.project || undefined, cwd: session.cwd || undefined, updatedAt: updated(session), status,
+    statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: parsed?.turn,
+    stats: parsed?.stats ?? newStats(), files: parsed?.files, tokens: parsed?.tokens,
+    depth: parsed?.depth ?? 'session-only', headline: rulesHeadline(status, parsed, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
+  };
+}
+async function refresh() {
+  try {
+    const [{ sessions: upstream }, installed] = await Promise.all([poller.pollOnce(), detectedTools()]);
+    const discovered = await logs.supplement(upstream);
+    const detected = new Set(installed.keys());
+    for (const session of upstream) if (session.alive === true && provider[session.source]) detected.add(provider[session.source]);
+    const all = discovered.filter(session => detected.has(provider[session.source])).sort((left, right) => updated(right) - updated(left));
+    const detailIds = new Set(all.slice(0, 15).map(session => session.id));
+    const list = [...all].sort((left, right) => {
+      const active = (session: Session) => Number(session.status === 'working' || session.status === 'needs-you');
+      return active(right) - active(left) || updated(right) - updated(left);
+    }).slice(0, 60);
+    const activeSummarizer = summarizer;
+    activeSummarizer.retain(new Set(list.map(session => session.id)));
+    const tasks: Task[] = await Promise.all(list.map(async session => {
+      const parsed = detailIds.has(session.id) ? await logs.read(session).catch(() => undefined) : undefined;
+      return activeSummarizer.decorate(asTask(session, parsed), parsed);
+    }));
+    tasks.sort((left, right) => statuses.indexOf(left.status) - statuses.indexOf(right.status) || right.updatedAt - left.updatedAt);
+    sessions = new Map(list.map(session => [session.id, session]));
+    const tools: Snapshot['tools'] = (Object.keys(names) as ToolId[]).filter(id => detected.has(id)).map(id => {
+      const own = tasks.filter(task => task.tool === id);
+      return { id, name: names[id], surfaces: [...new Set([...(installed.get(id) ?? []), ...own.map(task => task.surface).filter(value => value !== '来源未区分')])], counts: Object.fromEntries(statuses.map(status => [status, own.filter(task => task.status === status).length])) as Record<TaskStatus, number> };
+    });
+    if (activeSummarizer === summarizer) parentPort?.postMessage({ kind: 'snapshot', body: { generatedAt: Date.now(), summarizer: summarizer.report(), tools, tasks } satisfies Snapshot });
+  } catch (error) { console.error('Collection failed:', error); if (!sessions.size) parentPort?.postMessage({ kind: 'unavailable' }); }
+  setTimeout(refresh, 2200);
+}
+parentPort?.on('message', async ({ kind, config, serial, id, limit }) => {
+  if (kind === 'configure') {
+    summarizer.dispose();
+    summarizer = createSummarizer(config);
+    return;
+  }
+  const send = (status: number, body: unknown) => parentPort?.postMessage({ kind: 'timeline', serial, status, body });
+  const session = sessions.get(id);
+  if (!session) { send(404, { error: 'not-found' }); return; }
+  try {
+    const parsed = await logs.read(session);
+    const steps = timelineForStatus(resolveTaskStatus(session, parsed).status, parsed.steps);
+    send(200, { id, steps: steps.slice(0, limit), truncated: parsed.truncated || steps.length > limit });
+  } catch { send(500, { error: '时间线读取失败' }); }
+});
+void refresh();
