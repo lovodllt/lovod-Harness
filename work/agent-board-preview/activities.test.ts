@@ -60,6 +60,95 @@ test('Codex merges native and function events, extracts edits, plan, token usage
   assert.equal(rulesHeadline('working', parseCodex(jsonl(events.slice(0, 3)))), '第 1/2 步 · 跑测试');
 });
 
+test('recent dialogue starts at the fifth latest user message even when commands fill the timeline', () => {
+  const longReply = '结果。'.repeat(1100) + '**验证通过**';
+  const events = Array.from({ length: 12 }, (_, index) => {
+    const at = 10_000 * index;
+    const turn_id = 'turn-' + index;
+    const message = index === 11 ? longReply : '回复 ' + index;
+    return [
+      codex(at, { type: 'task_started', turn_id }),
+      codex(at + 1, { type: 'user_message', turn_id, message: '指令 ' + index }),
+      ...Array.from({ length: 520 }, (_, n) => codex(at + n + 2, {
+        type: 'item_completed', turn_id, item: { type: 'CommandExecution', id: `${index}-${n}`, command: ['date'], exit_code: 0 },
+      })),
+      codex(at + 600, { type: 'agent_message', turn_id, message }),
+      codex(at + 4000, { type: 'task_complete', turn_id, last_agent_message: message }),
+    ];
+  }).flat();
+  const parsed = parseCodex(jsonl(events));
+  assert.equal(parsed.steps.length, 500);
+  assert.ok(parsed.steps.every(step => step.kind !== 'user'));
+  assert.equal(parsed.conversation?.filter(message => message.role === 'user').length, 5);
+  assert.equal(parsed.conversation?.[0].text, '指令 7');
+  assert.equal(parsed.conversation?.at(-1)?.text, longReply);
+  assert.equal(parsed.conversation?.at(-2)?.id, parsed.messageEvidence?.at(-1)?.messageId);
+});
+
+test('counts individual user messages instead of turn identifiers', () => {
+  const events = [codex(0, { type: 'task_started', turn_id: 'same-turn' })];
+  for (let index = 1; index <= 12; index++) {
+    events.push(codex(index * 10, { type: 'user_message', message: '指令 ' + index }));
+    events.push(codex(index * 10 + 1, { type: 'agent_message', message: '回复 ' + index }));
+  }
+  events.push(codex(200, { type: 'user_message', message: '现在停在这里' }));
+  const messages = parseCodex(jsonl(events)).conversation!;
+  assert.equal(messages[0].text, '指令 9');
+  assert.equal(messages.filter(message => message.role === 'user').length, 5);
+  assert.equal(messages.at(-2)?.text, '回复 12');
+  assert.equal(messages.at(-1)?.text, '现在停在这里');
+});
+
+test('keeps separate native sends of the same text while merging transcript copies', () => {
+  const items = [1, 2].flatMap(index => [
+    codex(index * 10, { type: 'message', role: 'user', content: [{ type: 'input_text', text: '继续' }] }, 'response_item'),
+    codex(index * 10 + 1, { type: 'item_completed', turn_id: 't', item: {
+      type: 'UserMessage', id: 'native-' + index, client_id: 'client-' + index, content: [{ type: 'text', text: '继续' }],
+    } }),
+  ]);
+  const result = parseCodex(jsonl([codex(0, { type: 'task_started', turn_id: 't' }), ...items]));
+  assert.equal(result.conversation?.length, 2);
+  const native = result.messageEvidence?.filter(entry => entry.clientId);
+  assert.deepEqual(native?.map(entry => entry.messageId), result.conversation?.map(entry => entry.id));
+});
+
+test('Codex desktop keeps the text and attachments from one send in one message', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo=';
+  const prompt = '# Files mentioned by the user:\n\n## shot.png: /tmp/shot.png\n## report.pdf: /tmp/report.pdf\n\n## My request:\n请一起看。'
+    + '\n\n附件 values.txt\n\n```\nfirst line\n```';
+  const result = parseCodex(jsonl([
+    codex(0, { type: 'task_started', turn_id: 't' }),
+    codex(2, { type: 'message', role: 'user', content: [
+      { type: 'input_text', text: prompt }, { type: 'input_text', text: '<image description="shot">' },
+      { type: 'input_image', image_url: image }, { type: 'input_text', text: '</image>' },
+    ] }, 'response_item'),
+    codex(4, { type: 'item_completed', turn_id: 't', item: { type: 'UserMessage', id: 'native', client_id: 'client', content: [
+      { type: 'text', text: prompt }, { type: 'local_image', path: '/tmp/shot.png' }, { type: 'local_file', path: '/tmp/report.pdf' },
+    ] } }),
+  ]));
+  assert.equal(result.conversation?.length, 1);
+  const [user] = result.conversation!;
+  assert.equal(user.text, '请一起看。');
+  assert.deepEqual(user.images, [image]);
+  assert.deepEqual(user.files, [{ name: 'values.txt', text: 'first line' }, { name: 'report.pdf' }]);
+  assert.equal(result.messageEvidence?.find(entry => entry.clientId === 'client')?.messageId, user.id);
+});
+
+test('Codex classifies commentary and keeps the formal response and elapsed time', () => {
+  const result = parseCodex(jsonl([
+    codex(0, { type: 'task_started', turn_id: 't' }),
+    codex(1, { type: 'user_message', turn_id: 't', message: '检查结果' }),
+    codex(20, { type: 'item_completed', turn_id: 't', item: { type: 'AgentMessage', id: 'note', phase: 'commentary', content: [{ type: 'Text', text: '正在测试。' }] } }),
+    codex(30, { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: '正在测试。' }] }, 'response_item'),
+    codex(4000, { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: '**通过**\n\n完整结果。' }] }, 'response_item'),
+    codex(4020, { type: 'task_complete', turn_id: 't', completed_at: stamp(3990), duration_ms: 4020, last_agent_message: '**通过**\n\n完整结果。' }),
+  ]));
+  assert.deepEqual(result.conversation?.slice(1).map(entry => [entry.phase, entry.text, entry.elapsedMs]), [
+    ['commentary', '正在测试。', undefined],
+    ['final', '**通过**\n\n完整结果。', 4020],
+  ]);
+});
+
 test('Codex groups waits and links a background poll to the command and its result', () => {
   const events = [codex(0, { type: 'task_started', turn_id: 't' })];
   for (let index = 0; index < 6; index++) {

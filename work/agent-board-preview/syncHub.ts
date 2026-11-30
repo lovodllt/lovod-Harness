@@ -1,0 +1,369 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { hostname } from 'node:os';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
+import WebSocket, { WebSocketServer } from 'ws';
+import {
+  boardOrigin, compactSnapshot, limitedBytes, requestTask, taskRoute,
+  SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
+  type BoardReply, type BoardRequest, type DeviceStatus,
+} from './syncProtocol.ts';
+import type { Snapshot } from './types.ts';
+
+const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
+const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
+if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('BOARD_SYNC_PORT 无效。');
+const owner = process.env.BOARD_SYNC_OWNER?.trim();
+function privateOrigin(value: string) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password || !owner) {
+    throw new Error('私网入口需要 HTTPS 地址和 BOARD_SYNC_OWNER。');
+  }
+  return url;
+}
+const publicURL = process.env.BOARD_SYNC_URL ? privateOrigin(process.env.BOARD_SYNC_URL) : undefined;
+const privateAddresses = [
+  ...(publicURL ? [publicURL] : []),
+  ...(process.env.BOARD_SYNC_ALIASES ?? '').split(',').map(address => address.trim()).filter(Boolean).map(privateOrigin),
+];
+const hostName = process.env.BOARD_SYNC_NAME?.trim() || hostname();
+const storage = process.env.BOARD_SYNC_STATE || fileURLToPath(new URL('../../logs/sync-devices.json', import.meta.url));
+const bundle = process.env.BOARD_SYNC_BUNDLE;
+const pairTTL = 10 * 60_000;
+const devicePattern = /^[\da-f-]{36}$/;
+
+type Registered = { id: string; name: string; secret: string };
+type Remote = {
+  socket: WebSocket;
+  pending: Map<string, { resolve: (reply: BoardReply) => void; reject: (error: Error) => void }>;
+  alive: boolean;
+};
+type Seen = { snapshot: Snapshot; at: number };
+
+function readRegistry() {
+  try {
+    const devices = JSON.parse(readFileSync(storage, 'utf8')) as Registered[];
+    return new Map(devices.map(device => [device.id, device]));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return new Map<string, Registered>();
+    throw error;
+  }
+}
+let registered = readRegistry();
+const connections = new Map<string, Remote>();
+const observed = new Map<string, Seen>();
+let pair: { code: string; expiresAt: number } | undefined;
+
+function persist(devices: Map<string, Registered>) {
+  mkdirSync(dirname(storage), { recursive: true, mode: 0o700 });
+  const temp = storage + '.' + process.pid + '.tmp';
+  writeFileSync(temp, JSON.stringify([...devices.values()]), { mode: 0o600 });
+  renameSync(temp, storage);
+  registered = devices;
+}
+
+const secretHash = (secret: string) => createHash('sha256').update(secret).digest('hex');
+function matches(left: string, right: string) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function online(id: string) {
+  const seen = observed.get(id);
+  return !!seen && Date.now() - seen.at < SYNC_ONLINE_MS && (id === 'local' || connections.get(id)?.socket.readyState === WebSocket.OPEN);
+}
+
+function deviceList(): DeviceStatus[] {
+  return [{ id: 'local', name: hostName }, ...registered.values()].map(({ id, name }) => ({
+    id, name, local: id === 'local', online: online(id), lastSeen: observed.get(id)?.at,
+  }));
+}
+
+function address(request: IncomingMessage) {
+  const host = request.headers.host?.toLowerCase();
+  if (!host) return;
+  const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host);
+  if (local && !request.headers['x-forwarded-for'] && !request.headers['x-forwarded-proto'] && !request.headers['tailscale-user-login']) {
+    return 'http://' + host;
+  }
+  const privateURL = privateAddresses.find(url => host === url.host || (!url.port && host === url.hostname + ':443'));
+  return privateURL?.origin;
+}
+
+function browserAllowed(request: IncomingMessage, incoming: string) {
+  return incoming.startsWith('http:') || (owner && request.headers['tailscale-user-login'] === owner);
+}
+
+function headers(response: ServerResponse) {
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+  response.setHeader('X-Frame-Options', 'DENY');
+}
+
+function json(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(body));
+}
+
+function mutation(request: IncomingMessage, incoming: string, header: string, expected: string) {
+  if (request.method !== 'POST' || request.headers.origin !== incoming
+    || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')
+    || request.headers[header] !== expected) throw new SyncError(403, '请在同步看板内操作。');
+}
+
+function aggregate() {
+  const devices = deviceList();
+  const tools = new Map<string, Snapshot['tools'][number]>();
+  const tasks = devices.flatMap(device => {
+    const snapshot = observed.get(device.id)?.snapshot;
+    if (!snapshot) return [];
+    for (const tool of snapshot.tools) {
+      const current = tools.get(tool.id);
+      if (current) current.surfaces = [...new Set([...current.surfaces, ...tool.surfaces])];
+      else tools.set(tool.id, { ...tool, counts: Object.fromEntries(TASK_STATUSES.map(status => [status, 0])) as typeof tool.counts });
+    }
+    return snapshot.tasks.map(task => ({
+      ...task, id: device.id + '|' + task.id, deviceId: device.id, deviceName: device.name, deviceOnline: device.online,
+    }));
+  });
+  tasks.sort((left, right) => Number(right.deviceOnline) - Number(left.deviceOnline)
+    || TASK_STATUSES.indexOf(left.status) - TASK_STATUSES.indexOf(right.status) || right.updatedAt - left.updatedAt);
+  for (const task of tasks) {
+    const tool = tools.get(task.tool);
+    if (tool) tool.counts[task.status]++;
+  }
+  return {
+    generatedAt: Date.now(), devices, tasks, tools: [...tools.values()],
+    summarizer: observed.get('local')?.snapshot.summarizer ?? { mode: 'rules' },
+  };
+}
+
+function splitId(id: string) {
+  const separator = id.indexOf('|');
+  if (separator < 0) return { device: 'local', native: id };
+  return { device: id.slice(0, separator), native: id.slice(separator + 1) };
+}
+
+function remoteRequest(device: string, request: BoardRequest, signal?: AbortSignal) {
+  const remote = connections.get(device);
+  if (!remote || !online(device)) throw new SyncError(503, '这台电脑离线。');
+  return new Promise<BoardReply>((resolve, reject) => {
+    const id = randomUUID();
+    const done = (error?: Error, reply?: BoardReply) => {
+      clearTimeout(timer);
+      remote.pending.delete(id);
+      signal?.removeEventListener('abort', aborted);
+      if (error) reject(error);
+      else resolve(reply!);
+    };
+    const aborted = () => done(new SyncError(504, '未收到这台电脑的回执。'));
+    const timer = setTimeout(aborted, 13_500);
+    remote.pending.set(id, { resolve: reply => done(undefined, reply), reject: done });
+    signal?.addEventListener('abort', aborted, { once: true });
+    remote.socket.send(JSON.stringify({ type: 'request', id, request }), error => {
+      if (error) done(new SyncError(503, '设备连接已中断。'));
+    });
+  });
+}
+
+function rewriteChatImages(data: unknown, native: string, visibleId: string) {
+  const value = data as { conversation?: { images?: (string | null)[] }[] };
+  const original = '/api/v2/tasks/' + encodeURIComponent(native) + '/chat-image?';
+  const revised = '/api/v2/tasks/' + encodeURIComponent(visibleId) + '/chat-image?';
+  if (Array.isArray(value?.conversation)) {
+    for (const entry of value.conversation) if (Array.isArray(entry.images)) {
+      entry.images = entry.images.map(image => typeof image === 'string' && image.startsWith(original) ? revised + image.slice(original.length) : null);
+    }
+  }
+  return value;
+}
+
+async function forwardTask(request: IncomingMessage, response: ServerResponse, url: URL, incoming: string) {
+  const route = taskRoute(url.pathname + url.search);
+  if (!route) return false;
+  const { device, native } = splitId(route.id);
+  const target = observed.get(device)?.snapshot.tasks.find(task => task.id === native);
+  if (!target) throw new SyncError(404, '设备上找不到这条会话。');
+  if (!online(device)) throw new SyncError(503, '这台电脑离线。');
+  if (request.method !== 'GET' && (request.method !== 'POST' || route.detail !== 'messages')) throw new SyncError(405, '此操作不支持当前请求。');
+  let raw: string | undefined;
+  if (request.method === 'POST') {
+    mutation(request, incoming, 'x-agent-lookout-action', 'board-session-message');
+    raw = (await limitedBytes(request.iterator({ destroyOnReturn: false }), SYNC_MAX_BODY)).toString('utf8');
+  }
+  const send: BoardRequest = {
+    path: '/api/v2/tasks/' + encodeURIComponent(native) + '/' + route.detail + route.search,
+    method: request.method, body: raw,
+  };
+  const controller = new AbortController();
+  response.on('close', () => controller.abort());
+  const reply = device === 'local' ? await requestTask(origin, send, controller.signal) : await remoteRequest(device, send, controller.signal);
+  const body = Buffer.from(reply.body, 'base64');
+  if (route.detail === 'messages' && request.method === 'GET' && reply.status === 200) {
+    json(response, 200, rewriteChatImages(JSON.parse(body.toString('utf8')), native, route.id));
+  } else {
+    const type = route.detail === 'chat-image' && /^image\/(png|jpeg|gif|webp)$/i.test(reply.type)
+      ? reply.type : 'application/json; charset=utf-8';
+    response.writeHead(reply.status, { 'Content-Type': type });
+    response.end(body);
+  }
+  return true;
+}
+
+async function localFile(request: IncomingMessage, response: ServerResponse, path: string, incoming: string) {
+  const settings = /^\/api\/v2\/settings\/summarizer(?:\/(models|test))?$/.test(path);
+  if (!settings && (request.method !== 'GET' || path.startsWith('/api/'))) throw new SyncError(404, '页面不存在。');
+  const relay: Record<string, string> = {};
+  let body: string | undefined;
+  if (request.method === 'POST') {
+    mutation(request, incoming, 'x-board-settings', '1');
+    Object.assign(relay, { Origin: origin, 'X-Board-Settings': '1', 'Content-Type': 'application/json' });
+    body = (await limitedBytes(request.iterator({ destroyOnReturn: false }), 16 * 1024)).toString('utf8');
+  }
+  const url = new URL(path, origin);
+  if (url.origin !== origin) throw new SyncError(404, '页面不存在。');
+  const result = await fetch(url, { method: request.method, headers: relay, body, redirect: 'error', signal: AbortSignal.timeout(13_000) });
+  response.writeHead(result.status, {
+    'Content-Type': path === '/manifest.webmanifest' && result.ok
+      ? 'application/manifest+json' : result.headers.get('content-type') || 'application/octet-stream',
+  });
+  if (result.body) await pipeline(Readable.fromWeb(result.body as any), response);
+  else response.end();
+}
+
+const server = createServer(async (request, response) => {
+  headers(response);
+  const incoming = address(request);
+  if (!incoming || !browserAllowed(request, incoming)) { json(response, 403, { error: '请从你的 Tailscale 设备打开看板。' }); return; }
+  try {
+    const path = request.url ?? '/';
+    const url = new URL(path, 'http://127.0.0.1');
+    if (!path.startsWith('/') || url.host !== '127.0.0.1') throw new SyncError(404, '页面不存在。');
+    if (url.pathname.startsWith('/api/') && request.headers['sec-fetch-site'] === 'cross-site') throw new SyncError(403, '请在同步看板内操作。');
+    if (url.pathname === '/api/v2/snapshot' && request.method === 'GET') {
+      json(response, 200, aggregate()); return;
+    }
+    if (url.pathname === '/api/sync/devices' && request.method === 'GET') {
+      json(response, 200, { devices: deviceList(), url: publicURL?.origin ?? incoming, bundle: bundle ? '/api/sync/download' : undefined }); return;
+    }
+    if (url.pathname === '/api/sync/download' && request.method === 'GET' && bundle) {
+      const size = (await stat(bundle)).size;
+      response.writeHead(200, {
+        'Content-Type': 'application/zip', 'Content-Length': size,
+        'Content-Disposition': 'attachment; filename="lovod-harness-computer.zip"',
+      });
+      await pipeline(createReadStream(bundle), response);
+      return;
+    }
+    if (url.pathname === '/api/sync/pair') {
+      mutation(request, incoming, 'x-board-sync', '1');
+      await limitedBytes(request.iterator({ destroyOnReturn: false }), 1024);
+      pair = { code: randomBytes(6).toString('hex').toUpperCase(), expiresAt: Date.now() + pairTTL };
+      json(response, 200, { ...pair, url: publicURL?.origin ?? incoming }); return;
+    }
+    const remove = /^\/api\/sync\/devices\/([^/]+)\/remove$/.exec(url.pathname);
+    if (remove) {
+      mutation(request, incoming, 'x-board-sync', '1');
+      await limitedBytes(request.iterator({ destroyOnReturn: false }), 1024);
+      const next = new Map(registered);
+      if (!next.delete(remove[1])) throw new SyncError(404, '找不到这台配对电脑。');
+      persist(next);
+      observed.delete(remove[1]);
+      connections.get(remove[1])?.socket.close(1008, 'Device removed');
+      json(response, 200, { devices: deviceList() }); return;
+    }
+    if (await forwardTask(request, response, url, incoming)) return;
+    await localFile(request, response, url.pathname, incoming);
+  } catch (error) {
+    if (response.headersSent) { response.end(); return; }
+    if (error instanceof SyncError) json(response, error.status, { error: error.message });
+    else json(response, 502, { error: '同步服务暂时无法读取设备响应。' });
+  }
+});
+
+const websocket = new WebSocketServer({ noServer: true, maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false });
+server.on('upgrade', (request, socket, head) => {
+  const incoming = address(request);
+  if (!incoming || request.url !== SYNC_SOCKET_PATH || (request.headers.origin && request.headers.origin !== incoming)) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    return;
+  }
+  websocket.handleUpgrade(request, socket, head, ws => websocket.emit('connection', ws));
+});
+
+websocket.on('connection', ws => {
+  let device: Registered | undefined;
+  const link: Remote = { socket: ws, pending: new Map(), alive: true };
+  const expiry = setTimeout(() => ws.close(1008, 'Pairing required'), 3500);
+  ws.on('pong', () => { link.alive = true; });
+  ws.on('error', () => ws.terminate());
+  ws.on('message', raw => {
+    try {
+      const message = JSON.parse(raw.toString());
+      if (!device) {
+        if (message?.type !== 'hello') { ws.close(1008, 'Pairing required'); return; }
+        const name = typeof message.name === 'string' ? message.name.trim().slice(0, 60) : '';
+        const key = message.id && typeof message.id === 'string' && devicePattern.test(message.id) ? registered.get(message.id) : undefined;
+        let newSecret: string | undefined;
+        if (key && typeof message.secret === 'string' && message.secret.length === 64 && matches(key.secret, secretHash(message.secret))) {
+          device = key;
+        } else if (!message.id && name && pair && Date.now() < pair.expiresAt && typeof message.code === 'string' && matches(pair.code, message.code.trim().toUpperCase())) {
+          newSecret = randomBytes(32).toString('hex');
+          device = { id: randomUUID(), name, secret: secretHash(newSecret) };
+          persist(new Map(registered).set(device.id, device));
+          pair = undefined;
+        } else {
+          ws.close(1008, 'Invalid pairing code or device');
+          return;
+        }
+        clearTimeout(expiry);
+        connections.get(device.id)?.socket.close(4009, 'Device session replaced');
+        observed.delete(device.id);
+        connections.set(device.id, link);
+        ws.send(JSON.stringify({ type: 'welcome', id: device.id, secret: newSecret }));
+        return;
+      }
+      if (!registered.has(device.id) || connections.get(device.id) !== link) { ws.close(1008); return; }
+      if (message.type === 'snapshot') observed.set(device.id, { snapshot: compactSnapshot(message.snapshot), at: Date.now() });
+      if (message.type === 'reply' && typeof message.id === 'string') {
+        const reply = message.reply as BoardReply | undefined;
+        if (reply && Number.isInteger(reply.status) && reply.status >= 200 && reply.status <= 599
+          && typeof reply.type === 'string' && typeof reply.body === 'string') link.pending.get(message.id)?.resolve(reply);
+      }
+    } catch {
+      ws.close(1008, 'Invalid device message');
+    }
+  });
+  ws.on('close', () => {
+    clearTimeout(expiry);
+    if (device && connections.get(device.id) === link) connections.delete(device.id);
+    for (const pending of link.pending.values()) pending.reject(new SyncError(503, '设备连接已中断。'));
+  });
+});
+
+setInterval(() => {
+  for (const link of connections.values()) {
+    if (link.alive) { link.alive = false; link.socket.ping(); }
+    else link.socket.terminate();
+  }
+}, 12_000).unref();
+
+async function refreshLocal() {
+  try {
+    const result = await fetch(origin + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
+    if (result.ok) observed.set('local', { snapshot: compactSnapshot(await result.json()), at: Date.now() });
+  } catch { /* Keep the last snapshot while the local board restarts. */ }
+  setTimeout(refreshLocal, SYNC_POLL_MS).unref();
+}
+void refreshLocal();
+server.listen(port, '127.0.0.1', () => {
+  const bound = server.address();
+  if (bound && typeof bound !== 'string') console.log('Sync hub http://127.0.0.1:' + bound.port);
+});

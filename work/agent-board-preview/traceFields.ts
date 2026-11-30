@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { basename, isAbsolute } from 'node:path';
 import { redactTelemetry } from './redaction.ts';
 import type { FileChange, Step, StepKind, Waiting } from './types.ts';
@@ -7,6 +8,11 @@ export const obj = (value: unknown): Wire => value !== null && typeof value === 
 export const arr = (value: unknown): any[] => Array.isArray(value) ? value : [];
 export const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 export const cut = (value: string, size: number) => Array.from(value.slice(0, size * 2)).slice(0, size).join('');
+export function messageDigest(text: string, images: string[] = []) {
+  const hash = createHash('sha256').update(text.replace(/\r\n?/g, '\n').trim());
+  for (const image of images) hash.update('\0').update(image);
+  return hash.digest('hex');
+}
 export function time(value: unknown): number | undefined {
   const at = num(value) ?? (typeof value === 'string' && value ? Date.parse(value) : NaN);
   return Number.isFinite(at) && at >= 0 ? Math.floor(at > 0 && at < 1e11 && typeof value === 'number' ? at * 1000 : at) : undefined;
@@ -21,7 +27,7 @@ export function content(value: unknown): string {
   if (Array.isArray(value)) return value.map(content).filter(Boolean).join('\n');
   const block = obj(value);
   if (block.thought === true) return '';
-  if (block.type && !/^(text|input_text|output_text|tool_result)$/.test(block.type)) return '';
+  if (block.type && !/^(text|input_text|output_text|tool_result)$/i.test(block.type)) return '';
   return typeof block.text === 'string' ? block.text : block.content ? content(block.content) : '';
 }
 function plain(value: string) {
@@ -32,7 +38,7 @@ export function stripContext(value: string) {
   const attachmentRequest = /(?:^|\n)## My request:\s*([\s\S]*)/i.exec(value)?.[1];
   return (request ?? attachmentRequest ?? value).replace(/<(INSTRUCTIONS|recommended_plugins|environment_context|environment_info|user_info|system-reminder|user-prompt-submit-hook|system_instruction|attachment|attached_files|workspace_context|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/^(?:# AGENTS\.md instructions|\[Image[^\]]*\]|\[attachment[^\]]*\])\s*$/gim, '')
-    .replace(/<image\b[^>]*\/?>/gi, '').replace(/^\s*<user_query>\s*|\s*<\/user_query>\s*$/gi, '').trim();
+    .replace(/<\/?image\b[^>]*>/gi, '').replace(/^\s*<user_query>\s*|\s*<\/user_query>\s*$/gi, '').trim();
 }
 export function display(value: unknown, size = 160, multiline = false): string | undefined {
   if (typeof value !== 'string') return;

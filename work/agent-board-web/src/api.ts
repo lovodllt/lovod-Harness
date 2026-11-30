@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
-import type { Snapshot, Timeline } from "./types";
+import type { CodexQuestionAnswer, ConversationEntry, MessageMode, QueuedMessage, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
 
 export const DEMO = new URLSearchParams(location.search).has("demo");
 const POLL_MS = 3000;
@@ -82,3 +82,68 @@ export function useTimeline(id: string | null): Live<Timeline> {
       ? Promise.resolve(demoTimeline(id!))
       : getJson<Timeline>(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?limit=200`, signal));
 }
+
+const messagesUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}/messages`;
+
+export function useSessionMessages(id: string | null) {
+  return usePoll<SessionMessages>(id, async (signal) => {
+    if (DEMO || id!.includes(":demo-")) {
+      const conversation = demoTimeline(id!).steps.flatMap(step => {
+        if ((step.kind !== "user" && step.kind !== "message") || !step.text) return [];
+        const entry: ConversationEntry = { id: step.id, role: step.kind === "user" ? "user" : "assistant", text: step.text, at: step.at };
+        return [entry];
+      }).sort((a, b) => a.at - b.at);
+      return { messages: [], conversation, reason: "演示会话仅支持查看。" };
+    }
+    return getJson<SessionMessages>(messagesUrl(id!), AbortSignal.any([signal, AbortSignal.timeout(11_000)]));
+  });
+}
+
+export class MessageRequestError extends Error {}
+
+async function postSessionAction<T>(id: string, body: unknown, reportServerError = false) {
+  const response = await fetch(messagesUrl(id), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Agent-Lookout-Action": "board-session-message" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const payload = await response.json();
+  if (!response.ok) {
+    if (response.status >= 500 && !reportServerError) throw new Error("未收到发送回执。");
+    throw new MessageRequestError(payload.error ?? "无法发送指令。");
+  }
+  return payload as T;
+}
+
+export const sendSessionMessage = (id: string, body: {
+  requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string; turnId?: string;
+}) => postSessionAction<SessionMessage>(id, body);
+
+export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
+  postSessionAction<{ confirmed: boolean }>(id, { type: "answer", questionId, answers });
+
+export const selectSessionModel = (id: string, model: string) =>
+  postSessionAction<{ model: string }>(id, { type: "model", model });
+
+export const editQueuedMessage = (id: string, message: QueuedMessage, text: string) =>
+  postSessionAction<{ message: QueuedMessage }>(id, { type: "queue-edit", queueId: message.id, revision: message.revision, text }, true);
+
+export const deleteQueuedMessage = (id: string, message: QueuedMessage) =>
+  postSessionAction<{ deleted: true }>(id, { type: "queue-delete", queueId: message.id, revision: message.revision }, true);
+
+export const readSyncInfo = (signal?: AbortSignal) =>
+  getJson<{ devices: SyncDevice[]; url: string; bundle?: string }>("/api/sync/devices", signal);
+
+async function postSync<T>(path: string) {
+  const response = await fetch(path, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Board-Sync": "1" }, body: "{}",
+    signal: AbortSignal.timeout(6000),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "同步操作失败。");
+  return result as T;
+}
+
+export const createDevicePairing = () => postSync<{ code: string; expiresAt: number; url: string }>("/api/sync/pair");
+export const removeSyncDevice = (id: string) => postSync<{ devices: SyncDevice[] }>(`/api/sync/devices/${encodeURIComponent(id)}/remove`);

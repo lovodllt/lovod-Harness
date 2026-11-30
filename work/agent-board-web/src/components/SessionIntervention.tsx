@@ -1,0 +1,433 @@
+import { lazy, memo, Suspense, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Plus, X } from "lucide-react";
+import { MessageRequestError, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
+import { duration, TOOL_META } from "../format";
+import type { ConversationEntry, MessageMode, SessionMessage, Task } from "../types";
+import { StatusPill, ToolMark } from "./ui";
+import { SessionQuestion } from "./SessionQuestion";
+import { QueuedMessages } from "./QueuedMessages";
+import { draftMessage, MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, MAX_IMAGE_BYTES, readDraftAttachment, TEXT_FILES, type DraftAttachment } from "./chatDraft";
+
+const receiptLabels: Record<SessionMessage["state"], string> = {
+  sending: "发送中", queued: "已排队", steered: "已插队", processing: "处理中", completed: "已完成",
+  interrupted: "执行中止", rejected: "发送失败", unconfirmed: "待确认", deleted: "已删除",
+};
+const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const ChatMarkdown = lazy(() => import("./ChatMarkdown"));
+const USER_MESSAGE_LIMIT = 5;
+type OutgoingRequest = { requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string; turnId?: string };
+const ChatText = memo(function ChatText({ text, role }: Pick<ConversationEntry, "text" | "role">) {
+  if (!text) return null;
+  return <Suspense fallback={<div className="chat-text chat-plain">{text}</div>}>
+    <ChatMarkdown text={text} preserveLines={role === "user"} />
+  </Suspense>;
+});
+
+function MessageContents({ text, role, images, files }: Pick<ConversationEntry, "text" | "role" | "images" | "files">) {
+  return <>
+    {!!files?.length && <div className="chat-file-list" aria-label="文件附件">
+      {files.map((file, index) => file.text === undefined
+        ? <span key={index} className="chat-file-name"><FileText size={15} />{file.name}</span>
+        : <details key={index} className="chat-file">
+            <summary className="chat-file-name"><FileText size={15} />{file.name}<ChevronRight size={13} className="chat-disclosure-arrow" /></summary>
+            <pre>{file.text}</pre>
+          </details>)}
+    </div>}
+    {!!images?.length && <div className="chat-images">
+      {images.map((url, index) => url
+        ? <img key={index} src={url} alt={`图片附件 ${index + 1}`} loading="lazy" />
+        : <span key={index} className="chat-image-placeholder"><ImageIcon size={15} />图片附件</span>)}
+    </div>}
+    <ChatText text={text} role={role} />
+  </>;
+}
+
+function ChatBubble({ text, role, at, images, files, tool, receipt }: Omit<ConversationEntry, "id"> & {
+  tool: Task["tool"]; receipt?: SessionMessage;
+}) {
+  const date = new Date(at);
+  return (
+    <li className={`chat-row chat-${role}`}>
+      {role === "assistant" && <ToolMark tool={tool} size={24} />}
+      <div className="chat-bubble">
+        <div className="chat-meta">
+          <b>{role === "user" ? "你" : TOOL_META[tool].name}</b>
+          <time dateTime={date.toISOString()} title={date.toLocaleString("zh-CN")}>{timeLabel.format(date)}</time>
+        </div>
+        <MessageContents text={text} role={role} images={images} files={files} />
+        {receipt && (
+          <div className="chat-receipt" aria-live="polite">
+            <span className={`receipt-${receipt.state}`}>{receiptLabels[receipt.state]}</span>
+            {receipt.detail && <small>{receipt.detail}</small>}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+type ChatRow = { entry: ConversationEntry; receipt?: SessionMessage };
+
+function presentationRows(rows: ChatRow[]) {
+  const output: (ChatRow | { notes: ConversationEntry[]; elapsedMs?: number })[] = [];
+  let notes: ConversationEntry[] = [];
+  for (const row of rows) {
+    const { entry } = row;
+    if (notes.length && (entry.phase !== "commentary" || entry.turnId !== notes[0].turnId)) {
+      output.push({ notes, elapsedMs: entry.phase === "final" && entry.turnId === notes[0].turnId ? entry.elapsedMs : undefined });
+      notes = [];
+    }
+    if (entry.role === "assistant" && entry.phase === "commentary") notes.push(entry);
+    else output.push(row);
+  }
+  if (notes.length) output.push({ notes });
+  return output;
+}
+
+function AssistantProcess({ notes, elapsedMs }: { notes: ConversationEntry[]; elapsedMs?: number }) {
+  const [expanded, setExpanded] = useState(false);
+  return <li className="chat-process">
+    <details onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>
+        <span>{elapsedMs !== undefined && elapsedMs > 0 ? `用时 ${duration(elapsedMs)}` : `工作过程（${notes.length} 条）`}</span>
+        <ChevronRight size={14} className="chat-disclosure-arrow" />
+      </summary>
+      {expanded && <ol>
+        {notes.map(note => <li key={note.id}><MessageContents {...note} /></li>)}
+      </ol>}
+    </details>
+  </li>;
+}
+
+export function SessionIntervention({ task, connected }: { task: Task; connected: boolean }) {
+  const titleId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const log = useRef<HTMLOListElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const attaching = useRef(false);
+  const composing = useRef(false);
+  const follow = useRef(true);
+  const [open, setOpen] = useState(false);
+  const [showLatest, setShowLatest] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [model, setModel] = useState("");
+  const [changingModel, setChangingModel] = useState(false);
+  const [steerTurn, setSteerTurn] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [received, setReceived] = useState<SessionMessage[]>([]);
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [readingFiles, setReadingFiles] = useState(false);
+  const [error, setError] = useState("");
+  const pending = useRef<OutgoingRequest>(undefined);
+  const sending = useRef(false);
+  const canConnect = connected && task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface);
+  const history = useSessionMessages(open ? task.id : null);
+  const messages = history.data?.messages ?? [];
+  const conversation = history.data?.conversation ?? [];
+  const conversationIds = new Set(conversation.map(item => item.id));
+  const receipts = [...messages.map(item => {
+    const local = received.find(message => item.id === message.id);
+    return { ...item, text: local?.text ?? item.text, images: local?.images ?? item.images, files: local?.files ?? item.files };
+  }),
+    ...received.filter(local => !messages.some(item => item.id === local.id))]
+    .sort((a, b) => a.at - b.at).slice(-USER_MESSAGE_LIMIT);
+  const attached = new Map<string, SessionMessage>();
+  const waiting: SessionMessage[] = [];
+  for (const receipt of receipts) {
+    if (receipt.conversationMessageId && conversationIds.has(receipt.conversationMessageId)) {
+      attached.set(receipt.conversationMessageId, receipt);
+    } else if ((receipt.state === "queued" && history.data?.queue === undefined) || receipt.state === "steered" || receipt.state === "sending" || receipt.state === "unconfirmed") {
+      waiting.push(receipt);
+    }
+  }
+  const ordered = [
+    ...conversation.map(entry => ({ entry, receipt: attached.get(entry.id) })),
+    ...waiting.map(receipt => ({ entry: { ...receipt, role: "user" as const }, receipt })),
+  ].sort((left, right) => left.entry.at - right.entry.at);
+  const userStart = ordered.flatMap(({ entry }, index) => entry.role === "user" ? [index] : []).at(-USER_MESSAGE_LIMIT)
+    ?? ordered.findIndex(({ entry }) => entry.role === "user");
+  const visible = userStart < 0 ? [] : ordered.slice(userStart);
+  const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
+  const controls = history.data?.controls;
+  const prompt = controls?.prompts[0];
+  const activeTurn = controls?.activeTurnId;
+  const baseMode = canConnect && !history.error ? history.data?.mode : undefined;
+  const mode = steerTurn ? "steer" : baseMode;
+  const pickedModel = model === controls?.model ? "" : model;
+  const pendingModel = mode !== "steer" && controls?.modelOnSend ? pickedModel : "";
+  const waitingForQuestion = !!prompt || !!controls?.waitingOnQuestion || task.waiting?.reason === "question";
+  const canAttachImages = history.data?.canAttachImages ?? false;
+  const outgoingText = draftMessage(draft, attachments);
+  const outgoingImages = attachments.flatMap(file => file.kind === "image" ? [file.dataUrl] : []);
+  const textTooLong = outgoingText.length > MAX_DRAFT_LENGTH;
+  const staleSteerTarget = !!steerTurn && steerTurn !== activeTurn;
+  const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
+  const submitLabel = pending.current ? "重试发送" : mode === "steer" ? "直接插队" : mode === "queue" ? "排队发送" : task.status === "finished" ? "继续此会话并发送" : "发送";
+  const composerIssue = (error && !foundPending ? error : undefined)
+    ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
+    ?? (staleSteerTarget ? "原轮次已结束或连接已中断，请重新选择发送方式。" : undefined)
+    ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
+    ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined);
+  const composerPlaceholder = baseMode ? "给当前会话发消息…" : history.data?.reason ?? "正在读取会话…";
+  const canSubmit = !!baseMode && !!mode && (!!outgoingText || outgoingImages.length > 0)
+    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable
+    && (!pendingModel || !!controls?.canChangeModel) && !staleSteerTarget && (!steerTurn || !waitingForQuestion);
+
+  function scrollToLatest() {
+    const list = scroller.current;
+    if (list) list.scrollTop = list.scrollHeight;
+    follow.current = true;
+    setShowLatest(false);
+  }
+
+  useLayoutEffect(() => {
+    const panel = dialog.current;
+    if (open && panel && !panel.open) panel.showModal();
+    if (!open && panel?.open) panel.close();
+    if (open && follow.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [open, history.data, received]);
+
+  useLayoutEffect(() => {
+    if (!open || !log.current) return;
+    const resize = new ResizeObserver(() => {
+      if (follow.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+    });
+    resize.observe(log.current);
+    return () => resize.disconnect();
+  }, [open]);
+
+  useLayoutEffect(() => {
+    const input = textarea.current;
+    if (!open || !input) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight + 2}px`;
+  }, [open, draft]);
+
+  function updateDraft(value: string) {
+    setDraft(value);
+    pending.current = undefined;
+    setError("");
+  }
+
+  async function changeModel(value: string) {
+    pending.current = undefined;
+    setModel(value);
+    setError("");
+    if (!controls?.canChangeModel || controls.modelOnSend || !value) return;
+    setChangingModel(true);
+    try {
+      await selectSessionModel(task.id, value);
+    } catch (err) {
+      setModel("");
+      setError(err instanceof Error ? err.message : "无法切换模型。");
+    } finally {
+      setChangingModel(false);
+    }
+  }
+
+  async function addFiles(files: File[]) {
+    if (!mode || busy || attaching.current || files.length === 0) return;
+    attaching.current = true;
+    setReadingFiles(true);
+    setError("");
+    const next = [...attachments];
+    try {
+      for (const file of files) {
+        if (next.length >= MAX_ATTACHMENTS) throw new Error("一次最多添加 3 个附件。");
+        const attachment = await readDraftAttachment(file, canAttachImages);
+        const imageBytes = [...next, attachment].reduce((bytes, entry) => bytes + (entry.kind === "image" ? entry.size : 0), 0);
+        if (imageBytes > MAX_IMAGE_BYTES) throw new Error("图片总大小最多 8 MiB。");
+        next.push(attachment);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "无法读取所选附件。");
+    } finally {
+      if (next.length !== attachments.length) {
+        pending.current = undefined;
+        setAttachments(next);
+      }
+      attaching.current = false;
+      setReadingFiles(false);
+      textarea.current?.focus();
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!mode || !canSubmit || sending.current) return;
+    const body = pending.current ?? {
+      requestId: crypto.randomUUID(), text: outgoingText, mode, images: outgoingImages,
+      model: pendingModel || undefined, turnId: steerTurn,
+    };
+    const files = attachments.flatMap(file => file.kind === "text" ? [{ name: file.name, text: file.text }] : []);
+    const optimistic: SessionMessage = { id: body.requestId, text: draft.trim(), images: body.images, files, at: Date.now(), state: "sending" };
+    sending.current = true;
+    setBusy(true);
+    setError("");
+    scrollToLatest();
+    setReceived(old => [...old.filter(item => item.id !== body.requestId), optimistic].slice(-USER_MESSAGE_LIMIT));
+    try {
+      const result = await sendSessionMessage(task.id, body);
+      pending.current = undefined;
+      setReceived(old => [...old.filter(item => item.id !== result.id), { ...optimistic, ...result, text: optimistic.text, images: optimistic.images, files }].slice(-USER_MESSAGE_LIMIT));
+      if (result.state !== "rejected") {
+        setDraft("");
+        setAttachments([]);
+      } else {
+        setError(result.detail ?? "发送失败，草稿已保留。");
+      }
+    } catch (err) {
+      if (err instanceof MessageRequestError) {
+        pending.current = undefined;
+        setReceived(old => old.filter(item => item.id !== body.requestId));
+        setError(err.message);
+      } else {
+        pending.current = body;
+        setReceived(old => old.map(item => item.id === body.requestId ? { ...item, state: "unconfirmed" } : item));
+        setError("未收到回执。可查看发送记录，或重试同一条请求。");
+      }
+    } finally {
+      sending.current = false;
+      setBusy(false);
+      textarea.current?.focus();
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="card chat-entry" aria-haspopup="dialog" onClick={() => {
+        follow.current = true;
+        setShowLatest(false);
+        setOpen(true);
+      }}>
+        <MessageSquareText size={16} />
+        <span>会话窗口</span>
+        <small>{canConnect ? "查看对话并发指令" : "查看对话"}</small>
+        <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
+      </button>
+      <dialog className="chat-window" ref={dialog} aria-labelledby={titleId} onCancel={event => {
+        event.preventDefault();
+        setOpen(false);
+      }} onClose={event => {
+        if (!event.currentTarget.open) setOpen(false);
+      }}>
+        {open && (
+          <div className="chat-shell">
+            <header className="chat-header">
+              <ToolMark tool={task.tool} size={36} />
+              <div className="chat-heading">
+                <h2 id={titleId} title={task.title}>{task.title}</h2>
+                <div>
+                  <StatusPill status={waitingForQuestion ? "needs-you" : task.status} />
+                  <span>{TOOL_META[task.tool].name} · {task.surface}</span>
+                </div>
+              </div>
+              <button type="button" className="icon-btn chat-close" aria-label="关闭会话窗口" onClick={() => setOpen(false)}><X size={19} /></button>
+            </header>
+            <div className="chat-history">
+              <div className="chat-scroll" ref={scroller} tabIndex={0} aria-label="最近对话" onScroll={event => {
+                const list = event.currentTarget;
+                follow.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 56;
+                setShowLatest(!follow.current);
+              }}>
+                {history.data?.conversationClipped && <p className="chat-log-caption">更早的消息超出日志读取范围。</p>}
+                {!visible.length && (
+                  <p className="chat-empty" role="status">
+                    {history.loading ? "正在读取最近对话…" : history.error || !history.data?.conversation ? "暂时无法读取对话。" : "日志中暂无可显示的对话。"}
+                  </p>
+                )}
+                <ol className="chat-log" ref={log}>
+                  {presentationRows(visible).map(row => "notes" in row
+                    ? <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />
+                    : <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={row.receipt} />)}
+                </ol>
+              </div>
+              {showLatest && <button type="button" className="chat-jump" onClick={scrollToLatest}><ArrowDown size={14} />回到最新</button>}
+            </div>
+            <div className="chat-footer">
+            {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} />}
+            {canConnect && history.data?.queue && <QueuedMessages taskId={task.id} items={history.data.queue} />}
+            {canConnect ? (
+              <form onSubmit={submit} className="chat-composer" onDragOver={event => {
+                if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+              }} onDrop={event => {
+                if (event.dataTransfer.files.length) {
+                  event.preventDefault();
+                  void addFiles(Array.from(event.dataTransfer.files));
+                }
+              }}>
+                <div className="chat-composer-box">
+                  {!!attachments.length && <ul className="chat-draft-files" aria-label="待发送附件">
+                    {attachments.map(file => <li key={file.id}>
+                      {file.kind === "image" ? <img src={file.dataUrl} alt="" /> : <FileText size={18} />}
+                      <span title={file.name}>{file.name}</span>
+                      <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles} onClick={() => {
+                        pending.current = undefined;
+                        setAttachments(current => current.filter(item => item.id !== file.id));
+                        setError("");
+                      }}><X size={15} /></button>
+                    </li>)}
+                  </ul>}
+                  <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
+                    disabled={!baseMode} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
+                    onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+                    onPaste={event => {
+                      const files = Array.from(event.clipboardData.files);
+                      if (!files.length) return;
+                      event.preventDefault();
+                      const text = event.clipboardData.getData("text/plain");
+                      if (text) {
+                        const { selectionStart, selectionEnd } = event.currentTarget;
+                        updateDraft((draft.slice(0, selectionStart) + text + draft.slice(selectionEnd)).slice(0, MAX_DRAFT_LENGTH));
+                      }
+                      void addFiles(files);
+                    }} onKeyDown={event => {
+                      if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+                      event.preventDefault();
+                      if (canSubmit && !event.repeat) event.currentTarget.form?.requestSubmit();
+                    }} />
+                  <div className="chat-composer-actions">
+                    <input ref={filePicker} hidden type="file" multiple accept={canAttachImages ? `image/png,image/jpeg,image/gif,image/webp,${TEXT_FILES}` : TEXT_FILES}
+                      onChange={event => {
+                        void addFiles(Array.from(event.currentTarget.files ?? []));
+                        event.currentTarget.value = "";
+                      }} />
+                    <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
+                      disabled={!baseMode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
+                    {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在运行此会话的 Codex 客户端切换模型"}>
+                      <select aria-label="模型" value={pickedModel} disabled={!controls.canChangeModel || busy || changingModel}
+                        onChange={event => void changeModel(event.target.value)}>
+                        <option value="">{controls.models.find(item => item.id === controls.model)?.name ?? controls.model}</option>
+                        {controls.models.filter(item => item.id !== controls.model).map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+                      </select>
+                      <ChevronDown size={12} aria-hidden="true" />
+                    </label>}
+                    {(baseMode === "queue" || activeTurn || steerTurn) && <label className="chat-control"
+                      title={controls?.externalOwner ? "插队需要连接正在执行此会话的 Codex 实例" : "选择排队或加入当前轮次"}>
+                      <select aria-label="发送方式" value={steerTurn ? "steer" : "normal"} disabled={busy} onChange={event => {
+                        pending.current = undefined;
+                        setSteerTurn(event.target.value === "steer" ? activeTurn : undefined);
+                        setError("");
+                      }}>
+                        <option value="normal">{baseMode === "queue" ? "排队" : "正常发送"}</option>
+                        <option value="steer" disabled={!activeTurn || waitingForQuestion}>直接插队</option>
+                      </select>
+                      <ChevronDown size={12} aria-hidden="true" />
+                    </label>}
+                    <button type="submit" className="chat-send" disabled={!canSubmit} aria-label={readingFiles ? "读取附件中" : submitLabel}>
+                      <span>{readingFiles ? "读取附件…" : busy ? "发送中…" : foundPending ? "已找到发送记录" : submitLabel}</span><ArrowUp size={17} />
+                    </button>
+                  </div>
+                </div>
+                {composerIssue && <p className="chat-error" role="alert">{composerIssue}</p>}
+              </form>
+            ) : <footer className="chat-readonly">{history.data?.reason ?? "当前会话仅支持查看。"}</footer>}
+            </div>
+          </div>
+        )}
+      </dialog>
+    </>
+  );
+}

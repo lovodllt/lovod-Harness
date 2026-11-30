@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
+import { ArrowLeft, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
 import { demoSnapshot } from "./mock";
 import type { Task, TaskStatus, ToolId } from "./types";
@@ -9,6 +9,7 @@ import { TaskList } from "./components/TaskList";
 import { TaskDetail } from "./components/TaskDetail";
 import { StatusDot } from "./components/ui";
 import { ApiSettings } from "./components/ApiSettings";
+import { SyncDevices } from "./components/SyncDevices";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
 const MAX_HISTORY_AGE_MS = 5 * 60 * 60 * 1000;
@@ -43,6 +44,9 @@ export default function App() {
   const now = useNow();
   const [theme, setTheme] = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [device, setDevice] = useState("all");
+  const [mobileDetail, setMobileDetail] = useState(() => new URLSearchParams(location.search).has("task"));
 
   const [tool, setTool] = useState<ToolId | "all">("all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("live");
@@ -62,21 +66,24 @@ export default function App() {
     const at = task.status === "idle" ? task.statusSince ?? task.updatedAt : task.updatedAt;
     return at <= 0 || now - at <= MAX_HISTORY_AGE_MS;
   }), [data, now]);
+  const devices = data?.devices;
+  const actualDevice = devices?.some(item => item.id === device) ? device : "all";
+  const deviceTasks = useMemo(() => visible.filter(task => actualDevice === "all" || task.deviceId === actualDevice), [visible, actualDevice]);
 
   const filtered = useMemo(() => {
     const f = STATUS_FILTERS.find((x) => x.id === statusFilter)!;
     const q = query.trim().toLowerCase();
-    return visible.filter((t) =>
+    return deviceTasks.filter((t) =>
       (tool === "all" || t.tool === tool) && f.match(t.status) &&
       (!q || [t.title, t.headline, t.stage?.task, t.stage?.progress, t.project, t.goal, t.cwd].some((v) => v?.toLowerCase().includes(q))));
-  }, [visible, tool, statusFilter, query]);
+  }, [deviceTasks, tool, statusFilter, query]);
 
   // 选择不在列表里时，自动选第一条
   useEffect(() => {
-    if (data && (!selectedId || !visible.some((t) => t.id === selectedId))) {
+    if (data && (!selectedId || !deviceTasks.some((t) => t.id === selectedId))) {
       setSelectedId(filtered[0]?.id ?? null);
     }
-  }, [filtered, selectedId, visible, data]);
+  }, [filtered, selectedId, deviceTasks, data]);
 
   useEffect(() => {
     const u = new URL(location.href);
@@ -87,7 +94,8 @@ export default function App() {
   // j/k 键盘切换
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (settingsOpen || (e.target as HTMLElement)?.tagName === "INPUT") return;
+      if (settingsOpen || document.querySelector("dialog[open]")
+        || (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]"))) return;
       if (e.key === "/") { e.preventDefault(); document.getElementById("q")?.focus(); return; }
       if (e.key !== "j" && e.key !== "k" && e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       const i = filtered.findIndex((t) => t.id === selectedId);
@@ -98,24 +106,24 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [filtered, selectedId, settingsOpen]);
 
-  const selected: Task | undefined = visible.find((t) => t.id === selectedId);
-  const timeline = useTimeline(selected?.id ?? null);
+  const selected: Task | undefined = deviceTasks.find((t) => t.id === selectedId);
+  const timeline = useTimeline(selected?.deviceOnline === false ? null : selected?.id ?? null);
 
   const totals = useMemo(() => {
     const c: Record<TaskStatus, number> = { "needs-you": 0, working: 0, failed: 0, idle: 0, unknown: 0, finished: 0 };
-    for (const t of visible) c[t.status]++;
+    for (const t of deviceTasks) if (t.deviceOnline !== false) c[t.status]++;
     return c;
-  }, [visible]);
+  }, [deviceTasks]);
 
   const sidebarTools = useMemo(() => (data?.tools ?? []).map((tool) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((status) => [status, 0])) as Record<TaskStatus, number>;
-    for (const task of visible) if (task.tool === tool.id) counts[task.status]++;
+    for (const task of deviceTasks) if (task.tool === tool.id) counts[task.status]++;
     return { ...tool, counts };
-  }), [data, visible]);
+  }), [data, deviceTasks]);
 
   const filterCount = (id: StatusFilter) => {
     const f = STATUS_FILTERS.find((x) => x.id === id)!;
-    return visible.filter((t) => (tool === "all" || t.tool === tool) && f.match(t.status)).length;
+    return deviceTasks.filter((t) => (tool === "all" || t.tool === tool) && f.match(t.status)).length;
   };
 
   return (
@@ -143,6 +151,9 @@ export default function App() {
           <span className={`live${offline ? " off" : ""}`} title={snap.error}>
             {offline ? <><WifiOff size={12} />后端未连接 · 演示数据</> : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
+          {devices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
+            <Monitor size={16} /><strong>设备管理</strong><span>{devices.filter(item => item.online).length}/{devices.length}</span>
+          </button>}
           <button className="icon-btn lg" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="切换主题">
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
           </button>
@@ -152,9 +163,16 @@ export default function App() {
       {!data ? (
         <div className="boot"><div className="spinner" style={{ width: 22, height: 22 }} />正在读取本机 AI 会话…</div>
       ) : (
-        <main className="layout">
+        <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
           <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool} onSettings={() => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"} />
           <section className="list-pane">
+            {devices && <div className="device-filter">
+              <Monitor size={15} aria-hidden="true" />
+              <select aria-label="筛选电脑" value={actualDevice} onChange={event => { setDevice(event.target.value); setMobileDetail(false); }}>
+                <option value="all">所有电脑</option>
+                {devices.map(item => <option key={item.id} value={item.id}>{item.name}{item.online ? "" : "（离线）"}</option>)}
+              </select>
+            </div>}
             <div className="filters">
               {STATUS_FILTERS.map((f) => (
                 <button key={f.id} className={statusFilter === f.id ? "on" : ""} onClick={() => setStatusFilter(f.id)}>
@@ -162,15 +180,18 @@ export default function App() {
                 </button>
               ))}
             </div>
-            {data.tools.length ? <TaskList tasks={filtered} grouped={tool === "all"} selectedId={selectedId} onSelect={setSelectedId} now={now} />
+            {data.tools.length ? <TaskList tasks={filtered} grouped={tool === "all"} selectedId={selectedId} onSelect={id => { setSelectedId(id); setMobileDetail(true); }} now={now} />
               : <div className="empty">本机暂未检测到 AI 工具。</div>}
           </section>
           <section className="detail-pane">
-            {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} /> : <div className="empty">选择左侧任务查看详情</div>}
+            {selected && <button type="button" className="mobile-back" onClick={() => setMobileDetail(false)}><ArrowLeft size={16} />任务列表</button>}
+            {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now}
+              connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
         </main>
       )}
       {settingsOpen && <ApiSettings onClose={() => setSettingsOpen(false)} />}
+      {devicesOpen && devices && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
     </div>
   );
 }

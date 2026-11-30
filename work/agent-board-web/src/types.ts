@@ -36,11 +36,15 @@ export type PlanItem = { text: string; status: "done" | "active" | "pending" };
 
 export type Task = {
   id: string;
+  sessionId?: string;
   tool: ToolId;
   surface: string;
   title: string;
   project?: string;
   cwd?: string;
+  deviceId?: string;
+  deviceName?: string;
+  deviceOnline?: boolean;
   status: TaskStatus;
   statusSince?: number;
   statusBasis?: string;
@@ -65,6 +69,7 @@ export type Task = {
 
 export type Snapshot = {
   generatedAt: number;
+  devices?: SyncDevice[];
   summarizer: {
     mode: "rules" | "llm"; model?: string; error?: string;
     succeeded?: number; failed?: number;
@@ -73,5 +78,44 @@ export type Snapshot = {
   tools: Tool[];
   tasks: Task[];
 };
+export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number };
 
 export type Timeline = { id: string; steps: Step[]; truncated: boolean };
+
+export type MessageMode = "queue" | "resume" | "steer";
+export type ConversationFile = { name: string; text?: string };
+export type SessionMessage = {
+  id: string;
+  text: string;
+  at: number;
+  state: "sending" | "queued" | "steered" | "processing" | "completed" | "interrupted" | "rejected" | "unconfirmed" | "deleted";
+  detail?: string;
+  conversationMessageId?: string;
+  queueId?: string;
+  files?: ConversationFile[];
+  images?: (string | null)[];
+};
+export type ConversationEntry = {
+  id: string; role: "user" | "assistant"; text: string; at: number; images?: (string | null)[];
+  files?: ConversationFile[]; phase?: "commentary" | "final"; turnId?: string; elapsedMs?: number;
+};
+export type CodexQuestion = {
+  id: string; header?: string; text: string; options: { label: string; description?: string }[]; other: boolean; secret: boolean;
+};
+export type CodexPrompt = { id: string; questions: CodexQuestion[] };
+export type CodexQuestionAnswer = { option?: number; text?: string };
+export type CodexSessionControls = {
+  model?: string;
+  models: { id: string; name: string }[];
+  canChangeModel: boolean;
+  modelOnSend: boolean;
+  activeTurnId?: string;
+  externalOwner: boolean;
+  waitingOnQuestion: boolean;
+  prompts: CodexPrompt[];
+};
+export type SessionMessages = {
+  mode?: MessageMode; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
+  conversationClipped?: boolean; canAttachImages?: boolean; controls?: CodexSessionControls; queue?: QueuedMessage[];
+};
+export type QueuedMessage = { id: string; text: string; revision: string; files: string[]; images: number; editable: boolean };

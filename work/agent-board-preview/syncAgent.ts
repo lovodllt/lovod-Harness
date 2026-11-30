@@ -1,0 +1,150 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
+import { dirname } from 'node:path';
+import { Duplex } from 'node:stream';
+import { connect } from 'node:tls';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import {
+  boardOrigin, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask,
+  SYNC_MAX_FRAME, SYNC_POLL_MS, SYNC_SOCKET_PATH, SyncError, type BoardReply, type BoardRequest,
+} from './syncProtocol.ts';
+
+type Registration = { url: string; id: string; secret: string };
+const config = process.env.BOARD_SYNC_AGENT_STATE || fileURLToPath(new URL('../../logs/sync-agent.json', import.meta.url));
+const board = boardOrigin(process.env.BOARD_SYNC_BOARD);
+const [newUrl, pairCode, label = process.env.BOARD_SYNC_NAME || hostname()] = process.argv.slice(2);
+let saved: Registration | undefined;
+if (!pairCode) {
+  try { saved = JSON.parse(readFileSync(config, 'utf8')); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+const urlText = newUrl || saved?.url;
+if (!urlText || (!pairCode && !saved)) {
+  console.error('首次配对请提供私网看板地址和配对码。');
+  process.exit(1);
+}
+const url = new URL(urlText);
+if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+  || url.pathname !== '/' || url.search || url.hash || url.password || url.username || (saved && saved.url !== url.origin)) {
+  throw new Error('同步地址需要是已配对的 HTTPS 入口。');
+}
+const endpoint = new URL(SYNC_SOCKET_PATH, url);
+endpoint.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+const tailscale = process.env.BOARD_SYNC_TAILSCALE;
+let socket: WebSocket | undefined;
+let child: ChildProcess | undefined;
+let reconnect: ReturnType<typeof setTimeout> | undefined;
+let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+let stopped = false;
+
+function save(registration: Registration) {
+  mkdirSync(dirname(config), { recursive: true, mode: 0o700 });
+  const temp = config + '.' + process.pid + '.tmp';
+  writeFileSync(temp, JSON.stringify(registration), { mode: 0o600 });
+  renameSync(temp, config);
+  saved = registration;
+}
+
+function close(code: number) {
+  stopped = true;
+  clearTimeout(reconnect);
+  clearTimeout(snapshotTimer);
+  socket?.terminate();
+  child?.kill();
+  process.exitCode = code;
+}
+process.once('SIGINT', () => close(0));
+process.once('SIGTERM', () => close(0));
+
+async function startLocal() {
+  if (board !== DEFAULT_BOARD_ORIGIN) return;
+  try {
+    await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(2000) });
+    return;
+  } catch (error) {
+    if ((error as { cause?: { code?: string } }).cause?.code !== 'ECONNREFUSED') return;
+  }
+  if (stopped) return;
+  child = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./server.ts', import.meta.url))], {
+    env: { ...process.env, BOARD_PORT: '4780' }, stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  child.on('error', () => console.error('未能启动本机看板。'));
+}
+
+function tailscaleTransport() {
+  const args = process.env.BOARD_SYNC_TAILSCALE_SOCKET ? ['--socket=' + process.env.BOARD_SYNC_TAILSCALE_SOCKET] : [];
+  const dialer = spawn(tailscale!, [...args, 'nc', url.hostname, url.port || '443'], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const stream = Duplex.from({ readable: dialer.stdout, writable: dialer.stdin });
+  const tls = connect({ socket: stream, servername: url.hostname });
+  dialer.on('error', error => tls.destroy(error));
+  dialer.on('exit', () => { if (!tls.destroyed) tls.end(); });
+  tls.on('close', () => dialer.kill());
+  return tls;
+}
+
+function errorReply(error: unknown): BoardReply {
+  const failure = error instanceof SyncError ? error : new SyncError(502, '本机看板暂时不可用。');
+  return { status: failure.status, type: 'application/json', body: Buffer.from(JSON.stringify({ error: failure.message })).toString('base64') };
+}
+
+async function report(ws: WebSocket) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  try {
+    const response = await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
+    if (response.ok && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'snapshot', snapshot: compactSnapshot(await response.json()) }));
+    }
+  } catch { /* A stale snapshot marks an unavailable collector at the hub. */ }
+  if (ws.readyState === WebSocket.OPEN) snapshotTimer = setTimeout(() => void report(ws), SYNC_POLL_MS);
+}
+
+function connectHub() {
+  if (stopped) return;
+  const ws = new WebSocket(endpoint, {
+    maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false, handshakeTimeout: 10_000,
+    ...(tailscale && url.protocol === 'https:' ? { createConnection: tailscaleTransport } : {}),
+  });
+  socket = ws;
+  let accepted = false;
+  let errorCode: string | undefined;
+  ws.on('error', error => { errorCode = (error as NodeJS.ErrnoException).code; });
+  ws.on('open', () => {
+    ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label }));
+  });
+  ws.on('message', async raw => {
+    try {
+      const message = JSON.parse(raw.toString());
+      if (message.type === 'welcome' && !accepted) {
+        if (saved?.id !== message.id) {
+          if (typeof message.id !== 'string' || !/^[\da-f-]{36}$/.test(message.id)
+            || typeof message.secret !== 'string' || !/^[\da-f]{64}$/.test(message.secret)) throw new Error('Invalid pairing reply');
+          save({ url: url.origin, id: message.id, secret: message.secret });
+        }
+        accepted = true;
+        console.log('已连接同步看板', url.origin);
+        void report(ws);
+        return;
+      }
+      if (accepted && message.type === 'request' && typeof message.id === 'string' && message.request
+        && typeof message.request.path === 'string') {
+        const reply = await requestTask(board, message.request as BoardRequest).catch(errorReply);
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id: message.id, reply }));
+      }
+    } catch { ws.close(1008, 'Invalid hub response'); }
+  });
+  ws.on('close', code => {
+    clearTimeout(snapshotTimer);
+    if (stopped) return;
+    if (code === 1008) { console.error('配对失效。请在看板生成新配对码后重新连接。'); close(1); return; }
+    if (code === 4009) { console.error('这台电脑的另一个连接已接手。'); close(0); return; }
+    if (!accepted) console.error('同步入口暂时不可达，正在重连。', errorCode ?? '');
+    reconnect = setTimeout(connectHub, 3500);
+  });
+}
+
+await startLocal();
+connectHub();

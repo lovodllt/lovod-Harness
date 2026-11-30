@@ -11,15 +11,24 @@ export type Waiting = { reason: 'permission' | 'question' | 'other'; text?: stri
 export type FileChange = { path: string; op: 'add' | 'modify' | 'delete' | 'unknown' };
 export type Stats = { commands: number; commandsFailed: number; filesChanged: number; toolCalls: number; subagents: number; searches: number };
 export type TaskStage = { task?: string; progress?: string; at?: number; source: 'rules' | 'llm' };
+export type ConversationFile = { name: string; text?: string };
+export type ConversationEntry = {
+  id: string; role: 'user' | 'assistant'; text: string; at: number; images?: (string | null)[];
+  files?: ConversationFile[]; phase?: 'commentary' | 'final'; turnId?: string; elapsedMs?: number;
+};
+export type MessageEvidence = { digest: string; at: number; turnId: string; messageId?: string; clientId?: string };
 export type Activity = {
   steps: Step[]; goal?: string; plan?: { text: string; status: 'done' | 'active' | 'pending' }[];
   current?: Step; lastMessage?: { text: string; at: number }; turn?: { startedAt: number; endedAt?: number; index?: number };
   outcome?: 'done' | 'failed' | 'aborted'; failure?: string; waiting?: Waiting; stats: Stats;
   files?: FileChange[]; tokens?: { input?: number; output?: number; contextPct?: number };
+  conversation?: ConversationEntry[];
+  conversationClipped?: boolean;
+  messageEvidence?: MessageEvidence[];
   depth: 'full' | 'partial' | 'session-only'; truncated: boolean;
 };
 export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 'turn' | 'stats' | 'files' | 'tokens' | 'depth'> & {
-  id: string; tool: ToolId; surface: string; title: string; project?: string; cwd?: string; status: TaskStatus;
+  id: string; sessionId?: string; tool: ToolId; surface: string; title: string; project?: string; cwd?: string; status: TaskStatus;
   statusSince?: number; statusBasis?: string; waiting?: Waiting; headline: string; headlineSource: 'llm' | 'rules'; stage?: TaskStage; updatedAt: number;
 };
 export type Snapshot = {

@@ -1,7 +1,9 @@
-import { argsOf, arr, clockMs, commandResult, commandText, content, cut, describeCommand, describeTool, display, duration, durationLabel, editAction, num, obj, scriptActions, sentence, stripContext, time } from './traceFields.ts';
+import { argsOf, arr, clockMs, commandResult, commandText, content, cut, describeCommand, describeTool, display, duration, durationLabel, editAction, messageDigest, num, obj, scriptActions, sentence, stripContext, time } from './traceFields.ts';
 import { replayGeminiMessages } from './geminiReplay.ts';
+import { imageDataUrl, MAX_IMAGES } from './conversationImages.ts';
+import { chatFileName, mentionedChatFiles, splitChatAttachments } from './chatAttachments.ts';
 import { summarySentence, summaryText } from './summaryText.ts';
-import { newStats, type Activity, type FileChange, type Step, type TaskStatus, type Waiting } from './types.ts';
+import { newStats, type Activity, type ConversationEntry, type ConversationFile, type FileChange, type Step, type TaskStatus, type Waiting } from './types.ts';
 
 type Wire = Record<string, any>;
 type Action = ReturnType<typeof describeTool>;
@@ -9,6 +11,7 @@ type Entry = { step: Step; action?: Action; failureCount?: number };
 const actionKinds = new Set(['command', 'read', 'edit', 'search', 'tool', 'agent']);
 const endStatus = /^(?:done|completed|success|succeeded|error|failed|cancelled|canceled|interrupted|rejected|aborted|denied|errored|timed_out)$/i;
 const abortedStatus = /cancel|interrupt|abort/i;
+export const CONVERSATION_USER_LIMIT = 5;
 
 function planOf(input: unknown): Activity['plan'] {
   const plan = arr(input).slice(0, 30).flatMap(item => {
@@ -21,10 +24,67 @@ function planOf(input: unknown): Activity['plan'] {
   return plan.length ? plan : undefined;
 }
 
+type ChatBody = Pick<ConversationEntry, 'text' | 'images' | 'files' | 'phase'>;
+type ChatMetadata = { nativeId?: string; files?: ConversationFile[]; phase?: ConversationEntry['phase'] };
+
+function recentConversation(steps: Step[], chat: Map<string, ChatBody>) {
+  const messages: ConversationEntry[] = [];
+  let userMessages = 0;
+  let oldestUser = -1;
+  let previousTurn: string | undefined;
+  let previousText: string | undefined;
+  const turnDurations = new Map<string, number>();
+  for (const step of steps) {
+    if (step.kind === 'turn' && step.turnId && step.id.endsWith(':end') && step.durationMs !== undefined) {
+      turnDurations.set(step.turnId, step.durationMs);
+    }
+  }
+  for (const step of steps) {
+    if (step.kind !== 'user' && step.kind !== 'message') continue;
+    const message = chat.get(step.id);
+    if (!message) continue;
+    if (step.kind === 'message' && step.turnId === previousTurn && message.text === previousText && !message.images?.length) continue;
+    previousTurn = step.turnId;
+    previousText = step.kind === 'message' ? message.text : undefined;
+    messages.push({
+      ...message, id: step.id, role: step.kind === 'user' ? 'user' : 'assistant', at: step.at, turnId: step.turnId,
+      elapsedMs: message.phase === 'final' && step.turnId ? turnDurations.get(step.turnId) : undefined,
+    });
+    if (step.kind === 'user') {
+      oldestUser = messages.length - 1;
+      if (++userMessages === CONVERSATION_USER_LIMIT) break;
+    }
+  }
+  return messages.slice(0, oldestUser + 1).reverse();
+}
+
+function imageBlocks(blocks: unknown) {
+  return arr(blocks).filter(block => /^(input_image|output_image|image|local_?image)$/i.test(String(block?.type)))
+    .slice(0, MAX_IMAGES).map(block => {
+      const source = block.source;
+      const base64 = source?.type === 'base64' && typeof source.data === 'string' ? `data:${source.media_type};base64,${source.data}` : undefined;
+      return imageDataUrl(block.image_url?.url ?? block.image_url ?? block.url ?? source?.url ?? base64);
+    });
+}
+
+function fileBlocks(blocks: unknown) {
+  return arr(blocks).filter(block => /^(input_file|output_file|file|local_?file|document)$/i.test(String(block?.type)))
+    .flatMap(block => {
+      const name = chatFileName(block.filename ?? block.name ?? block.path);
+      return name ? [{ name }] : [];
+    });
+}
+
+function assistantPhase(value: unknown): ConversationEntry['phase'] {
+  if (value === 'commentary') return 'commentary';
+  if (value === 'final_answer' || value === 'final') return 'final';
+}
+
 function activity(depth: Activity['depth'], truncated: boolean) {
   const entries = new Map<string, Entry>();
   const background = new Map<string, string>();
-  const seenMessages = new Map<string, string>();
+  const seenMessages = new Map<string, { id: string; nativeId?: string }>();
+  const chat = new Map<string, ChatBody>();
   let turnId: string | undefined;
   let turn: Activity['turn'];
   let outcome: Activity['outcome'];
@@ -35,17 +95,42 @@ function activity(depth: Activity['depth'], truncated: boolean) {
   let tokens: Activity['tokens'];
   let turnSeen = false;
 
-  function message(id: string, kind: 'user' | 'message', at: number, raw: string) {
-    const text = display(kind === 'user' ? stripContext(raw) : raw, 2000, true);
-    if (!text) return;
+  function message(id: string, kind: 'user' | 'message', at: number, raw: string, images: (string | null)[] = [], metadata: ChatMetadata = {}) {
+    const { nativeId, phase } = metadata;
+    const text = display(kind === 'user' ? stripContext(raw) : raw, 24001, true) ?? '';
+    const body = cut(text, 24000);
+    const prepared = kind === 'user' ? splitChatAttachments(body) : { text: body, files: [] };
+    const files = [...prepared.files];
+    for (const file of [...(metadata.files ?? []), ...(kind === 'user' ? mentionedChatFiles(raw) : [])]) {
+      if (!files.some(item => item.name === file.name)) files.push(file);
+    }
+    if (!text && !images.length && !files.length) return;
     const key = `${turnId}:${kind}:${text}`;
     const previous = seenMessages.get(key);
-    if (previous && Math.abs(at - (entries.get(previous)?.step.at ?? at)) < 3000) return;
-    const step = { id, kind, at, title: sentence(text) ?? (kind === 'user' ? '用户指令' : 'AI 回复'), text, state: 'done' as const, turnId };
+    if (previous && !(nativeId && previous.nativeId && nativeId !== previous.nativeId)
+      && Math.abs(at - (entries.get(previous.id)?.step.at ?? at)) < 3000) {
+      const prior = chat.get(previous.id);
+      if (prior) {
+        if (images.length && (!prior.images?.length || (images.some(Boolean) && (nativeId || !prior.images.some(Boolean))))) prior.images = images;
+        if (files.length) {
+          const existing = prior.files ?? [];
+          prior.files = [...existing, ...files.filter(file => !existing.some(item => item.name === file.name))];
+        }
+        if (phase === 'final' || !prior.phase) prior.phase = phase;
+      }
+      previous.nativeId ??= nativeId;
+      return previous.id;
+    }
+    const step = { id, kind, at, title: sentence(text) ?? (kind === 'user' ? '用户指令' : 'AI 回复'), text: cut(text, 2000), state: 'done' as const, turnId };
     entries.set(id, { step });
-    seenMessages.set(key, id);
-    if (kind === 'user') goal = cut(text, 300);
-    else if (!lastMessage || at >= lastMessage.at) lastMessage = { at, text: cut(text, 400) };
+    chat.set(id, {
+      text: prepared.text + (body === text ? '' : '…'), images: images.length ? images : undefined,
+      files: files.length ? files : undefined, phase,
+    });
+    seenMessages.set(key, { id, nativeId });
+    if (kind === 'user') goal = cut(text || (images.length ? '图片附件' : '文件附件'), 300);
+    else if (!lastMessage || at >= lastMessage.at) lastMessage = { at, text: cut(text || (images.length ? '图片附件' : '文件附件'), 400) };
+    return id;
   }
 
   function start(id: string, at: number, index?: number, emit = true) {
@@ -193,7 +278,7 @@ function activity(depth: Activity['depth'], truncated: boolean) {
     }
     stats.filesChanged = files.size;
     const newest = steps.reverse();
-    return { depth: !entries.size ? 'session-only' : depth, truncated: truncated || newest.length > 500, steps: newest.slice(0, 500), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
+    return { depth: !entries.size ? 'session-only' : depth, truncated: truncated || newest.length > 500, steps: newest.slice(0, 500), conversation: recentConversation(newest, chat), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
   }
 
   return { entries, message, start, end, call, finish, updatePlan, setTokens, result, error, get turnId() { return turnId; }, get turnSeen() { return turnSeen; }, get outcome() { return outcome; } };
@@ -213,6 +298,11 @@ const codexLegacy: Record<string, string> = { exec_command: 'exec_command', patc
 
 export function parseCodex(raw: string, truncated = false): Activity {
   const board = activity('full', truncated);
+  const inputEvidence: NonNullable<Activity['messageEvidence']> = [];
+  function userMessage(id: string, at: number, text: string, images: (string | null)[] = [], clientId?: string, nativeId = clientId, files?: ConversationFile[]) {
+    const messageId = board.message(id, 'user', at, text, images, { nativeId, files });
+    if (board.turnId && messageId) inputEvidence.push({ digest: messageDigest(text, images.filter((image): image is string => image !== null)), at, turnId: board.turnId, messageId, clientId });
+  }
   const calls = new Map<string, { id: string; names: string[]; children: string[]; native: Set<string>; orderedResults: boolean }>();
   const nativeIds = new Map<string, string>();
   let textTurn: string | undefined;
@@ -250,7 +340,7 @@ export function parseCodex(raw: string, truncated = false): Activity {
       }
       if (turnId && board.turnId && turnId !== board.turnId) continue;
       if (Object.hasOwn(codexEnd, kind)) {
-        board.message(`message:${wireId}:final`, 'message', at, content(payload.last_agent_message));
+        board.message(`message:${wireId}:final`, 'message', at, content(payload.last_agent_message), [], { phase: codexEnd[kind] === 'done' ? 'final' : undefined });
         board.end(time(payload.completed_at) ?? at, codexEnd[kind], kind.includes('fail') ? display(payload.error?.message ?? payload.message ?? payload.reason, 150) : undefined, turnId, time(payload.started_at), duration(payload.duration_ms));
         continue;
       }
@@ -268,7 +358,8 @@ export function parseCodex(raw: string, truncated = false): Activity {
         continue;
       }
       if (kind === 'user_message' || kind === 'agent_message') {
-        board.message(`message:${wireId}`, kind === 'user_message' ? 'user' : 'message', at, content(payload.message));
+        if (kind === 'user_message') userMessage(`message:${wireId}`, at, content(payload.message), arr(payload.images).slice(0, MAX_IMAGES).map(imageDataUrl));
+        else board.message(`message:${wireId}`, 'message', at, content(payload.message), [], { phase: assistantPhase(payload.phase) });
         continue;
       }
       if (kind === 'plan_update') { board.updatePlan(`plan:${wireId}`, at, payload.plan, payload.explanation); continue; }
@@ -291,7 +382,13 @@ export function parseCodex(raw: string, truncated = false): Activity {
         const begin = clockMs(payload.started_at_ms) ?? num(source.started_at_ms) ?? at;
         const nativeId = String(source.id ?? source.call_id ?? wireId);
         if (label === 'UserMessage' || label === 'AgentMessage') {
-          if (!started && (label === 'UserMessage' || !/analysis|reasoning/.test(String(source.phase)))) board.message(`message:${nativeId}`, label === 'UserMessage' ? 'user' : 'message', at, content(source.content));
+          if (!started && label === 'UserMessage') {
+            const clientId = display(source.client_id, 100);
+            userMessage(`message:${nativeId}`, at, content(source.content), imageBlocks(source.content), clientId, clientId ?? nativeId, fileBlocks(source.content));
+          }
+          if (!started && label === 'AgentMessage' && !/analysis|reasoning/.test(String(source.phase))) {
+            board.message(`message:${nativeId}`, 'message', at, content(source.content), imageBlocks(source.content), { phase: assistantPhase(source.phase) });
+          }
           continue;
         }
         if (label === 'Reasoning') continue;
@@ -335,10 +432,16 @@ export function parseCodex(raw: string, truncated = false): Activity {
     }
     if (row.type !== 'response_item') continue;
     if (kind === 'message' && (payload.role === 'user' || payload.role === 'assistant') && !/analysis|reasoning/.test(String(payload.phase))) {
-      const text = content(payload.content);
       const isUser = payload.role === 'user';
-      if (isUser && !markers && stripContext(text)) board.start(`inferred:${originalId}`, at, undefined, false);
-      board.message(`message:${originalId}`, isUser ? 'user' : 'message', at, text);
+      const metadata = arr(payload.internal_chat_message_metadata_passthrough?.content_item_metadata);
+      const blocks = isUser && Array.isArray(payload.content) && payload.content.length === metadata.length
+        ? payload.content.filter((_: unknown, index: number) => !metadata[index]?.provenance?.type || metadata[index].provenance.type === 'user')
+        : payload.content;
+      const text = content(blocks);
+      const images = imageBlocks(blocks);
+      if (isUser && !markers && (stripContext(text) || images.length)) board.start(`inferred:${originalId}`, at, undefined, false);
+      if (isUser) userMessage(`message:${originalId}`, at, text, images, undefined, undefined, fileBlocks(blocks));
+      else board.message(`message:${originalId}`, 'message', at, text, images, { phase: assistantPhase(payload.phase) });
       if (!markers && payload.phase === 'final_answer') board.end(at, 'done');
       continue;
     }
@@ -384,6 +487,7 @@ export function parseCodex(raw: string, truncated = false): Activity {
     }
   }
   const result = board.result();
+  result.messageEvidence = inputEvidence.slice(-100);
   if (rollbacks) result.truncated = true;
   return result;
 }

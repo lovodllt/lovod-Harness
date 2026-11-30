@@ -1,0 +1,100 @@
+import { newStats, type Snapshot, type Task, type TaskStatus, type ToolId } from './types.ts';
+
+export const DEFAULT_BOARD_ORIGIN = 'http://127.0.0.1:4780';
+export const SYNC_SOCKET_PATH = '/api/sync/agent';
+export const SYNC_MAX_BODY = 12 * 1024 * 1024;
+export const SYNC_MAX_FRAME = 18 * 1024 * 1024;
+export const SYNC_POLL_MS = 2400;
+export const SYNC_ONLINE_MS = 17_000;
+export const TASK_STATUSES: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
+const tools = new Set<ToolId>(['codex', 'claude', 'gemini', 'dsh']);
+const label = (value: unknown, length = 240) => typeof value === 'string' ? value.slice(0, length) : undefined;
+
+export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number };
+export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string };
+export type BoardReply = { status: number; type: string; body: string };
+
+export class SyncError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+export function boardOrigin(value = DEFAULT_BOARD_ORIGIN) {
+  const url = new URL(value);
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('BOARD_SYNC_BOARD 必须是本机看板的回环 HTTP 地址。');
+  }
+  return url.origin;
+}
+
+export function taskRoute(path: string) {
+  const url = new URL(path, 'http://127.0.0.1');
+  if (!path.startsWith('/') || path.startsWith('//') || url.host !== '127.0.0.1') return;
+  const match = /^\/api\/v2\/tasks\/([^/]+)\/(timeline|messages|chat-image)$/.exec(url.pathname);
+  if (!match) return;
+  try {
+    const id = decodeURIComponent(match[1]);
+    if (!id || id.length > 500 || /[\u0000-\u001f]/.test(id)) return;
+    return { id, detail: match[2], search: url.search };
+  } catch { return; }
+}
+
+export async function limitedBytes(source: AsyncIterable<Uint8Array>, limit = SYNC_MAX_BODY) {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of source) {
+    size += chunk.length;
+    if (size > limit) throw new SyncError(413, '请求或响应太大。');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+export async function requestTask(origin: string, request: BoardRequest, signal?: AbortSignal): Promise<BoardReply> {
+  const route = taskRoute(request.path);
+  if (!route || (request.method !== 'GET' && (request.method !== 'POST' || route.detail !== 'messages'))) {
+    throw new SyncError(404, '未识别的会话操作。');
+  }
+  const headers: Record<string, string> = {};
+  if (request.method === 'POST') {
+    if (typeof request.body !== 'string' || Buffer.byteLength(request.body) > SYNC_MAX_BODY) throw new SyncError(413, '消息太大。');
+    Object.assign(headers, {
+      Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
+      'X-Agent-Lookout-Action': 'board-session-message',
+    });
+  }
+  const timeout = AbortSignal.timeout(13_000);
+  const url = new URL('/api/v2/tasks/' + encodeURIComponent(route.id) + '/' + route.detail + route.search, origin);
+  const response = await fetch(url, {
+    method: request.method, headers, body: request.method === 'POST' ? request.body : undefined,
+    redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  const body = response.body ? await limitedBytes(response.body as unknown as AsyncIterable<Uint8Array>) : Buffer.alloc(0);
+  return { status: response.status, type: response.headers.get('content-type') || 'application/octet-stream', body: body.toString('base64') };
+}
+
+export function compactSnapshot(raw: unknown): Snapshot {
+  const source = raw as Partial<Snapshot> | null;
+  if (!Array.isArray(source?.tasks) || !Array.isArray(source.tools)) throw new SyncError(400, '设备快照不完整。');
+  const tasks: Task[] = source.tasks.slice(0, 100).filter(task =>
+    task && typeof task.id === 'string' && task.id.length <= 435 && typeof task.title === 'string' &&
+    tools.has(task.tool) && TASK_STATUSES.includes(task.status) && Number.isFinite(task.updatedAt),
+  ).map(task => ({
+    id: task.id, sessionId: label(task.sessionId, 435), tool: task.tool, title: task.title.slice(0, 240), surface: label(task.surface, 60) ?? '',
+    project: label(task.project, 120), status: task.status, statusSince: task.statusSince, updatedAt: task.updatedAt,
+    headline: label(task.headline) ?? '', headlineSource: task.headlineSource === 'llm' ? 'llm' : 'rules', depth: task.depth, turn: task.turn,
+    stage: task.stage && {
+      source: task.stage.source === 'llm' ? 'llm' : 'rules', task: label(task.stage.task), progress: label(task.stage.progress, 420), at: task.stage.at,
+    },
+    stats: Object.assign(newStats(), task.stats), waiting: task.waiting && { reason: task.waiting.reason },
+  }));
+  return {
+    generatedAt: Date.now(), summarizer: source.summarizer?.mode === 'llm' ? { mode: 'llm' } : { mode: 'rules' },
+    tools: source.tools.filter(tool => tool && tools.has(tool.id)).map(tool => ({
+      id: tool.id, name: label(tool.name, 60) ?? tool.id,
+      surfaces: Array.isArray(tool.surfaces) ? tool.surfaces.filter(item => typeof item === 'string').slice(0, 12) : [],
+      counts: tool.counts,
+    })),
+    tasks,
+  };
+}

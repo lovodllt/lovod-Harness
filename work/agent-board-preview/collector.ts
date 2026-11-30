@@ -1,4 +1,6 @@
 import { parentPort } from 'node:worker_threads';
+import { homedir } from 'node:os';
+import { relative, resolve } from 'node:path';
 import { createAntigravityAppAdapter } from '../agent-lookout/src/collector/adapters/antigravity/app/index.ts';
 import { createAntigravityAdapter } from '../agent-lookout/src/collector/adapters/antigravity/cli/index.ts';
 import { createClaudeCodeAdapter } from '../agent-lookout/src/collector/adapters/claude-code/index.ts';
@@ -11,6 +13,7 @@ import { createPoller } from '../agent-lookout/src/collector/poller.ts';
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
 import { createLogReader } from './logs.ts';
+import type { MessageEvents } from './sessionMessages.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
 import { visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
@@ -30,7 +33,8 @@ const poller = createPoller({ adapters: [
 const provider: Record<string, ToolId> = { codex: 'codex', 'claude-code': 'claude', 'gemini-cli': 'gemini', 'antigravity-cli': 'gemini', 'antigravity-app': 'gemini', 'deepseek-harness': 'dsh' };
 const names = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', dsh: 'DSH' } as const;
 const sourceSurface: Record<string, string> = { 'gemini-cli': 'Gemini CLI', 'antigravity-cli': 'Antigravity CLI', 'antigravity-app': 'Antigravity 桌面端' };
-const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI', vscode: '编辑器', cloud: '云端', browser: '浏览器' };
+const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI', vscode: 'IDE 扩展', cloud: '云端', browser: '浏览器' };
+const generatedWorkspaces = resolve(homedir(), 'Documents/Codex');
 const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 let sessions = new Map<string, Session>();
 let loggedFailure = '';
@@ -46,9 +50,12 @@ function asTask(session: Session, parsed?: Activity): Task {
   }
   const current = status === 'working' ? parsed?.current : undefined;
   const title = display(session.name, 220) ?? '未命名会话';
+  const projectless = session.source === 'codex' && session.cwd
+    && /^\d{4}-\d{2}-\d{2}[/\\][^/\\]+(?:[/\\]|$)/.test(relative(generatedWorkspaces, session.cwd));
   return {
-    id: session.id, tool: provider[session.source], title, surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
-    project: session.project || undefined, cwd: session.cwd || undefined, updatedAt: updated(session), status,
+    id: session.id, sessionId: logs.sessionId(session), tool: provider[session.source], title,
+    surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
+    project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: updated(session), status,
     statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: parsed?.turn,
     stats: parsed?.stats ?? newStats(), files: parsed?.files, tokens: parsed?.tokens,
     depth: parsed?.depth ?? 'session-only', headline: rulesHeadline(status, parsed, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
@@ -100,11 +107,22 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit }) => {
     loggedFailure = '';
     return;
   }
-  const send = (status: number, body: unknown) => parentPort?.postMessage({ kind: 'timeline', serial, status, body });
+  const send = (status: number, body: unknown) => parentPort?.postMessage({ kind: 'detail', serial, status, body });
   const session = sessions.get(id);
   if (!session) { send(404, { error: 'not-found' }); return; }
   try {
-    const parsed = await logs.read(session);
+    const parsed = await logs.read(session, kind === 'conversation');
+    if (kind === 'conversation') {
+      send(200, {
+        conversation: parsed.conversation ?? [],
+        conversationClipped: parsed.conversationClipped ?? false,
+        inputs: parsed.messageEvidence ?? [],
+        turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
+          ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
+          : []),
+      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'>);
+      return;
+    }
     const steps = timelineForStatus(resolveTaskStatus(session, parsed).status, parsed.steps);
     send(200, { id, steps: steps.slice(0, limit), truncated: parsed.truncated || steps.length > limit });
   } catch { send(500, { error: '时间线读取失败' }); }

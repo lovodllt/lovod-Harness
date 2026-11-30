@@ -7,6 +7,7 @@
 Node.js 24 推荐；Zstandard 需要 Node.js 22.15 或以上。在项目根目录运行：
 
 ```bash
+npm --prefix work/agent-board-preview ci
 node --experimental-transform-types work/agent-board-preview/server.ts
 node --experimental-transform-types --test work/agent-board-preview/*.test.ts
 ```
@@ -22,7 +23,7 @@ curl -fsS 'http://127.0.0.1:4780/api/v2/tasks/:id/timeline?limit=150'
 
 - 后端继续监听 `127.0.0.1:4780`。
 - 后端在 `/` 及非 `/api/` 路径下，静态托管 `work/agent-board-web/dist/`（存在时）；SPA 回退到 `dist/index.html`。dist 不存在时返回一个简单提示页。
-- 只读：后端绝不写入、修改各 AI 工具的会话文件。
+- 会话采集只读。人工干预通过 Codex 自带的消息队列发送指令。
 
 ## 可选 LLM
 

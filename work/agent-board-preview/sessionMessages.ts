@@ -1,0 +1,296 @@
+import { execFile } from 'node:child_process';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { splitChatAttachments } from './chatAttachments.ts';
+import { CodexControlError, describeQueuedMessage, mutateCodexQueue, sendNativeCodexMessage, type NativeQueuedMessage, type QueueAction } from './codexControls.ts';
+import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
+import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
+import { display, messageDigest } from './traceFields.ts';
+import type { MessageEvidence, Task } from './types.ts';
+
+const uuid = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const requestIdPattern = new RegExp('^' + uuid + '$', 'i');
+const taskIdPattern = new RegExp('^codex:(' + uuid + ')$');
+const ackPattern = new RegExp(`^Queued message (${uuid}) for thread (${uuid})\\.$`, 'im');
+const run = promisify(execFile);
+const maxMessageLength = 8000;
+const receiptLimit = 10;
+
+export type MessageMode = 'queue' | 'resume' | 'steer';
+export type MessageOutcome = 'completed' | 'interrupted';
+export type MessageTurn = { turnId: string; outcome: MessageOutcome };
+export type MessageEvents = { inputs: MessageEvidence[]; turns: MessageTurn[] };
+type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status'>;
+type SendResult = { state: 'queued' | 'steered' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string };
+type SendOptions = { turnId?: string; model?: string; mayResume: boolean };
+type Stored = {
+  id: string; task_id: string; digest: string; preview: string; mode: string;
+  state: SendResult['state'] | 'dispatching' | 'processing' | 'deleted' | MessageOutcome;
+  created_at: number; detail: string | null; turn_id: string | null; preview_meta: string | null;
+  queue_id: string | null; queue_client_id: string | null; delivery_digest: string | null;
+};
+
+export class SessionMessageError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+
+function readMessage(raw: unknown) {
+  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; model?: unknown; turnId?: unknown } | null;
+  const input = typeof body?.text === 'string' ? body.text.replace(/\r\n?/g, '\n').trim() : '';
+  const id = body?.requestId;
+  const mode = body?.mode;
+  if (typeof id !== 'string' || !requestIdPattern.test(id) || (mode !== 'queue' && mode !== 'resume' && mode !== 'steer')) {
+    throw new SessionMessageError('发送请求格式不正确。', 400);
+  }
+  const turnId = typeof body?.turnId === 'string' && requestIdPattern.test(body.turnId) ? body.turnId : undefined;
+  const model = typeof body?.model === 'string' && /^[\w./:-]{1,120}$/.test(body.model) ? body.model : undefined;
+  if ((mode === 'steer' && (!turnId || model)) || (body?.model !== undefined && !model)) {
+    throw new SessionMessageError('模型或运行轮次设置不正确。', 400);
+  }
+  const images: string[] = [];
+  if (body?.images !== undefined) {
+    if (!Array.isArray(body.images) || body.images.length > MAX_IMAGES) throw new SessionMessageError('一次最多添加 3 张图片。', 400);
+    let bytes = 0;
+    for (const rawImage of body.images) {
+      const url = imageDataUrl(rawImage);
+      const image = url && decodeImage(url);
+      if (!url || !image) throw new SessionMessageError('请选择有效的 PNG、JPG、WEBP 或 GIF 图片。', 400);
+      bytes += image.body.length;
+      if (bytes > MAX_IMAGE_BYTES) throw new SessionMessageError('一次发送的图片总大小最多 8 MiB。', 400);
+      images.push(url);
+    }
+  }
+  if ((!input && !images.length) || input.length > maxMessageLength || input.includes('\0')) {
+    throw new SessionMessageError('指令和文本附件合计最多 8000 个字符。', 400);
+  }
+  const text = input || '请查看附上的图片。';
+  const intent = turnId || model ? JSON.stringify([mode, turnId, model]) : mode;
+  return { id: id.toLowerCase(), text, mode, images, turnId, model, intent, digest: messageDigest(text, images) };
+}
+
+async function sendToCodex(thread: string, text: string, mode: MessageMode, requestId: string, images: string[], options: SendOptions): Promise<SendResult> {
+  if (images.length || mode === 'steer' || options.model) return sendNativeCodexMessage(thread, { text, mode, requestId, images, ...options });
+  const args = ['queue', '--thread', thread, '--message=' + text];
+  if (mode === 'resume') args.push('--resume');
+  try {
+    const { stdout, stderr } = await run('codex', args, { timeout: 8000, maxBuffer: 64 * 1024 });
+    const ack = ackPattern.exec(stdout);
+    if (!ack || ack[2].toLowerCase() !== thread) {
+      return { state: 'unconfirmed', detail: 'Codex 未返回可识别的入队回执。' };
+    }
+    const resumeFailed = /message was queued, but could not resume/i.test(stderr);
+    return { state: 'queued', queueId: ack[1], detail: resumeFailed ? 'Codex 已收进队列，但暂时无法启动会话。若原窗口仍开着，可在那里启动下一轮。' : undefined };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'EACCES') return { state: 'rejected', detail: '看板无法启动本机 Codex CLI。' };
+    return { state: 'unconfirmed', detail: '未收到 Codex 入队回执，请先查看原会话再决定是否重发。' };
+  }
+}
+
+export function createSessionMessages(
+  path = process.env.BOARD_INTERVENTION_DB || fileURLToPath(new URL('../../logs/session-messages.sqlite', import.meta.url)),
+  send = sendToCodex,
+  canQueue = async () => {
+    if (!usesLocalCodexHome()) return false;
+    try {
+      const { stdout } = await run('codex', ['queue', '--help'], { timeout: 1500, maxBuffer: 32 * 1024 });
+      return stdout.includes('--thread') && stdout.includes('--message') && stdout.includes('--resume');
+    } catch { return false; }
+  },
+) {
+  let store: DatabaseSync | undefined;
+  let cli: { expires: number; check: Promise<boolean> } | undefined;
+  const sending = new Set<string>();
+  const queueMutations = new Set<string>();
+
+  function database() {
+    if (store) return store;
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    closeSync(openSync(path, 'a', 0o600));
+    const db = new DatabaseSync(path);
+    try {
+      db.exec(`
+        PRAGMA busy_timeout = 3000;
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS messages (
+          id TEXT PRIMARY KEY, task_id TEXT NOT NULL, digest TEXT NOT NULL,
+          preview TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL,
+          created_at INTEGER NOT NULL, detail TEXT, turn_id TEXT, preview_meta TEXT,
+          queue_id TEXT, queue_client_id TEXT, delivery_digest TEXT
+        );
+        CREATE INDEX IF NOT EXISTS messages_by_task ON messages (task_id, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS messages_pending_text ON messages (task_id, digest)
+          WHERE state IN ('dispatching', 'unconfirmed', 'queued');
+      `);
+      const columns = db.prepare('PRAGMA table_info(messages)').all();
+      for (const name of ['preview_meta', 'queue_id', 'queue_client_id', 'delivery_digest']) {
+        if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+    store = db;
+    return db;
+  }
+
+  async function capability(task: MessageTarget) {
+    if (!taskIdPattern.test(task.id) || task.tool !== 'codex' || !['CLI', '桌面端'].includes(task.surface)) {
+      return { reason: '当前会话仅支持查看。' } as const;
+    }
+    if (!cli || cli.expires < Date.now()) cli = { expires: Date.now() + 30_000, check: canQueue() };
+    if (!await cli.check) return { reason: '本机没有可用的 Codex 消息队列。' } as const;
+    if (task.status === 'unknown') return { reason: '暂时无法确认会话状态。' } as const;
+    const mode: MessageMode = task.status === 'working' || task.status === 'needs-you' ? 'queue' : 'resume';
+    return { mode } as const;
+  }
+
+  function view(row: Stored) {
+    const state = row.state === 'dispatching' ? sending.has(row.id) ? 'sending' : 'unconfirmed' : row.state;
+    const meta = row.preview_meta ? JSON.parse(row.preview_meta) as { files: { name: string }[]; imageCount: number } : undefined;
+    return {
+      id: row.id, text: row.preview, at: row.created_at, state, detail: row.detail ?? undefined, queueId: row.queue_id ?? undefined,
+      files: meta?.files.length ? meta.files : undefined, images: meta?.imageCount ? Array<null>(meta.imageCount).fill(null) : undefined,
+    };
+  }
+
+  function includeConversationMessage(row: Stored, events?: MessageEvents) {
+    const input = row.turn_id && events?.inputs.find(item =>
+      item.turnId === row.turn_id && (item.clientId === row.id || item.clientId === row.queue_client_id
+        || item.digest === (row.delivery_digest ?? row.digest)) && item.messageId);
+    return { ...view(row), conversationMessageId: input ? input.messageId : undefined };
+  }
+
+  function rows(taskId: string, limit: number) {
+    return database().prepare("SELECT * FROM messages WHERE task_id = ? AND state <> 'deleted' ORDER BY created_at DESC, rowid DESC LIMIT ?").all(taskId, limit) as Stored[];
+  }
+
+  function syncedQueue(taskId: string, queue: NativeQueuedMessage[]) {
+    const outstanding = database().prepare(`
+      SELECT * FROM messages WHERE task_id = ? AND state IN ('queued', 'unconfirmed') AND turn_id IS NULL
+    `).all(taskId) as Stored[];
+    const entries = queue.map(item => ({ item, description: describeQueuedMessage(item) }));
+    const link = database().prepare(`
+      UPDATE messages SET queue_id = ?, queue_client_id = ?, delivery_digest = ? WHERE id = ?
+    `);
+    return entries.map(({ item, description: { digest, ...description } }) => {
+      let receipt = outstanding.find(row => row.queue_id === item.id || row.id === item.clientUserMessageId);
+      if (!receipt && entries.filter(entry => entry.description.digest === digest).length === 1) {
+        const matches = outstanding.filter(row => !row.queue_id && row.digest === digest);
+        if (matches.length === 1) receipt = matches[0];
+      }
+      if (receipt && (receipt.queue_id !== item.id || receipt.queue_client_id !== item.clientUserMessageId || receipt.delivery_digest !== digest)) {
+        link.run(item.id, item.clientUserMessageId, digest, receipt.id);
+      }
+      return description;
+    });
+  }
+
+  async function list(task: MessageTarget, evidence?: MessageEvents, nativeQueue?: NativeQueuedMessage[]) {
+    const cap = await capability(task);
+    if (task.tool !== 'codex' || !taskIdPattern.test(task.id)) return { ...cap, messages: [] };
+    const queue = nativeQueue && syncedQueue(task.id, nativeQueue);
+    const recent = rows(task.id, receiptLimit);
+    const canAttachImages = Boolean(cap.mode && await localCodexAvailable());
+    if (evidence && recent.some(row => ['queued', 'steered', 'unconfirmed', 'dispatching', 'processing'].includes(row.state))) {
+      const noteInput = database().prepare(`
+        UPDATE messages SET state = 'processing', detail = NULL, turn_id = ?
+        WHERE id = ? AND state IN ('queued', 'steered', 'unconfirmed', 'dispatching') AND turn_id IS NULL
+          AND NOT EXISTS (SELECT 1 FROM messages WHERE task_id = ? AND COALESCE(delivery_digest, digest) = ? AND turn_id = ?)
+      `);
+      const noteEnd = database().prepare('UPDATE messages SET state = ?, detail = NULL WHERE id = ? AND turn_id = ? AND state = \'processing\'');
+      for (const row of recent.reverse()) {
+        if (sending.has(row.id)) continue;
+        const digest = row.delivery_digest ?? row.digest;
+        const input = !row.turn_id && (evidence.inputs.find(item => item.clientId === row.id || item.clientId === row.queue_client_id)
+          ?? evidence.inputs.find(item => item.digest === digest && item.at >= row.created_at));
+        if (input && noteInput.run(input.turnId, row.id, task.id, digest, input.turnId).changes) row.turn_id = input.turnId;
+        const turn = row.turn_id && evidence.turns.find(item => item.turnId === row.turn_id);
+        if (turn) noteEnd.run(turn.outcome, row.id, turn.turnId);
+      }
+      return { ...cap, canAttachImages, queue, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
+    }
+    return { ...cap, canAttachImages, queue, messages: recent.map(row => includeConversationMessage(row, evidence)) };
+  }
+
+  async function mutateQueue(task: MessageTarget, action: QueueAction) {
+    const lock = task.id + '|' + (typeof action.queueId === 'string' ? action.queueId : '');
+    if (queueMutations.has(lock)) throw new CodexControlError('这条排队消息正在修改，请稍后重试。');
+    queueMutations.add(lock);
+    try {
+      const { previous, updated } = await mutateCodexQueue(task, action);
+      const db = database();
+      const id = previous.clientUserMessageId;
+      if (!updated) {
+        db.prepare(`
+          UPDATE messages SET state = 'deleted' WHERE task_id = ?
+          AND state IN ('queued', 'unconfirmed', 'dispatching') AND (queue_id = ? OR queue_client_id = ? OR id = ?)
+        `).run(task.id, previous.id, id, id);
+        return { deleted: true };
+      }
+      const { digest, ...description } = describeQueuedMessage(updated);
+      const meta = description.files.length || description.images
+        ? JSON.stringify({ files: description.files.map(name => ({ name })), imageCount: description.images })
+        : null;
+      db.prepare(`
+        UPDATE messages SET queue_id = ?, queue_client_id = ?, delivery_digest = ?, preview = ?, preview_meta = ?
+        WHERE task_id = ? AND (queue_id = ? OR queue_client_id = ? OR id = ?)
+      `).run(updated.id, updated.clientUserMessageId, digest, display(description.text, 300, true) ?? '', meta,
+        task.id, previous.id, id, id);
+      return { message: description };
+    } finally {
+      queueMutations.delete(lock);
+    }
+  }
+
+  async function submit(task: MessageTarget, raw: unknown) {
+    const body = readMessage(raw);
+    const thread = taskIdPattern.exec(task.id)?.[1];
+    if (!thread || task.tool !== 'codex') throw new SessionMessageError('当前会话仅支持查看。', 409);
+    const db = database();
+    const find = db.prepare('SELECT * FROM messages WHERE id = ?');
+    const existing = () => {
+      const row = find.get(body.id) as Stored | undefined;
+      if (!row) return;
+      if (row.task_id !== task.id || row.digest !== body.digest || row.mode !== body.intent) {
+        throw new SessionMessageError('此发送请求已用于另一条指令。', 409);
+      }
+      return view(row);
+    };
+    const previous = existing();
+    if (previous) return previous;
+    const cap = await capability(task);
+    if (!cap.mode) throw new SessionMessageError(cap.reason, 409);
+    const preview = splitChatAttachments(body.text);
+    const previewMeta = preview.files.length || body.images.length
+      ? JSON.stringify({ files: preview.files.map(({ name }) => ({ name })), imageCount: body.images.length })
+      : null;
+    const inserted = db.prepare(`
+      INSERT OR IGNORE INTO messages (id, task_id, digest, preview, mode, state, created_at, preview_meta)
+      VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?)
+    `).run(body.id, task.id, body.digest, display(preview.text, 300, true) ?? (previewMeta ? '' : '指令已提交'), body.intent, Date.now(), previewMeta);
+    if (!inserted.changes) {
+      const pending = existing();
+      if (pending) return pending;
+      throw new SessionMessageError('相同指令仍在等待回执，请查看对话中的发送记录。', 409);
+    }
+    sending.add(body.id);
+    try {
+      const mode = body.mode === 'steer' ? 'steer' : cap.mode === 'queue' ? 'queue' : body.mode;
+      const result = await send(thread, body.text, mode, body.id, body.images, {
+        turnId: body.turnId, model: body.model, mayResume: task.status === 'finished' || task.status === 'failed',
+      });
+      db.prepare('UPDATE messages SET state = ?, detail = ?, queue_id = ? WHERE id = ? AND state = \'dispatching\'')
+        .run(result.state, result.detail ?? null, result.queueId ?? null, body.id);
+      return view(find.get(body.id) as Stored);
+    } finally {
+      sending.delete(body.id);
+    }
+  }
+
+  return { list, submit, mutateQueue };
+}

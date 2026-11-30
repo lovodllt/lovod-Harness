@@ -1,4 +1,6 @@
-import { FileDiff, Sparkles, Terminal } from "lucide-react";
+import { Copy, FileDiff, Sparkles, Terminal } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import type { Task, ToolId } from "../types";
 import { ago, duration, TOOL_META } from "../format";
 import { StatusDot, ToolMark } from "./ui";
@@ -23,12 +25,15 @@ function PlanMini({ task }: { task: Task }) {
   );
 }
 
-function Row({ task, selected, onSelect, now }: { task: Task; selected: boolean; onSelect: () => void; now: number }) {
+function Row({ task, selected, onSelect, onMenu, now }: {
+  task: Task; selected: boolean; onSelect: () => void; onMenu: (event: MouseEvent<HTMLButtonElement>, task: Task) => void; now: number;
+}) {
   const running = task.status === "working" && task.turn && !task.turn.endedAt;
   return (
     <button
       className={`task-row st-${task.status}${selected ? " selected" : ""}`}
       onClick={onSelect}
+      onContextMenu={event => onMenu(event, task)}
       aria-current={selected}
     >
       <div className="tr-top">
@@ -42,6 +47,9 @@ function Row({ task, selected, onSelect, now }: { task: Task; selected: boolean;
       </div>
       <div className="tr-meta">
         <span className="chip-soft">{task.surface}</span>
+        {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`} title={task.deviceName}>
+          {task.deviceName}{task.deviceOnline === false ? " · 离线" : ""}
+        </span>}
         {task.project && <span className="tr-proj" title={task.cwd}>{task.project}</span>}
         <PlanMini task={task} />
         <span className="tr-spacer" />
@@ -61,33 +69,104 @@ function Row({ task, selected, onSelect, now }: { task: Task; selected: boolean;
 }
 
 export function TaskList({ tasks, grouped, selectedId, onSelect, now }: Props) {
-  if (!tasks.length) {
-    return <div className="empty">没有符合条件的任务</div>;
+  const [menu, setMenu] = useState<{ value: string; left: number; top: number; opener: HTMLButtonElement }>();
+  const [notice, setNotice] = useState("");
+  const menuRef = useRef<HTMLDivElement>(null);
+  const open = !!menu;
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) setMenu(undefined);
+    };
+    const close = () => setMenu(undefined);
+    window.addEventListener("pointerdown", outside);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", outside);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [open]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 2100);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  function showMenu(event: MouseEvent<HTMLButtonElement>, task: Task) {
+    event.preventDefault();
+    const raw = task.id.slice(task.id.indexOf("|") + 1);
+    const suffix = raw.slice(raw.indexOf(":") + 1);
+    const sessionId = task.sessionId || (raw.startsWith("gemini-cli:") ? suffix.split(".", 1)[0] : suffix);
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setMenu({
+      value: `${TOOL_META[task.tool].name}|${sessionId}`,
+      left: Math.max(6, Math.min(event.clientX || bounds.left + 10, window.innerWidth - 164)),
+      top: Math.max(6, Math.min(event.clientY || bounds.top + 8, window.innerHeight - 53)),
+      opener: event.currentTarget,
+    });
+    setNotice("");
   }
-  if (!grouped) {
-    return (
-      <div className="task-list">
-        {tasks.map((t) => <Row key={t.id} task={t} selected={t.id === selectedId} onSelect={() => onSelect(t.id)} now={now} />)}
-      </div>
-    );
+
+  async function copyId() {
+    if (!menu) return;
+    const { value, opener } = menu;
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice("已复制会话 ID");
+    } catch {
+      const input = document.createElement("textarea");
+      input.value = value;
+      input.className = "clipboard-fallback";
+      document.body.appendChild(input);
+      input.select();
+      try { setNotice(document.execCommand("copy") ? "已复制会话 ID" : value); }
+      catch { setNotice(value); }
+      finally { input.remove(); }
+    }
+    setMenu(undefined);
+    opener.focus({ preventScroll: true });
   }
+
+  const renderRow = (task: Task) => <Row key={task.id} task={task} selected={task.id === selectedId}
+    onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />;
   const groups = new Map<ToolId, Task[]>();
-  for (const t of tasks) {
+  if (grouped) for (const t of tasks) {
     if (!groups.has(t.tool)) groups.set(t.tool, []);
     groups.get(t.tool)!.push(t);
   }
-  return (
+  return <>
+    {!tasks.length ? <div className="empty">没有符合条件的任务</div> :
     <div className="task-list">
-      {Array.from(groups).map(([tool, list]) => (
+      {grouped ? Array.from(groups).map(([tool, list]) => (
         <section key={tool} className="group">
           <header className="group-head">
             <ToolMark tool={tool} size={18} />
             <span>{TOOL_META[tool]?.name ?? tool}</span>
             <span className="group-count">{list.length}</span>
           </header>
-          {list.map((t) => <Row key={t.id} task={t} selected={t.id === selectedId} onSelect={() => onSelect(t.id)} now={now} />)}
+          {list.map(renderRow)}
         </section>
-      ))}
-    </div>
-  );
+      )) : tasks.map(renderRow)}
+    </div>}
+    {menu && createPortal(
+      <div ref={menuRef} role="menu" aria-label="会话操作" className="task-context-menu" style={{ left: menu.left, top: menu.top }}
+        onKeyDown={event => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
+          if (event.key !== "Escape" && event.key !== "Tab") return;
+          event.preventDefault();
+          setMenu(undefined);
+          menu.opener.focus({ preventScroll: true });
+        }}>
+        <button ref={button => button?.focus({ preventScroll: true })} type="button" role="menuitem" onClick={() => void copyId()}>
+          <Copy size={15} />复制会话 ID
+        </button>
+      </div>, document.body)}
+    {notice && createPortal(<div className="task-copy-notice" role="status">{notice}</div>, document.body)}
+  </>;
 }

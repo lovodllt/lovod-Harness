@@ -3,8 +3,12 @@ import { readFile, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { refusalFor } from '../agent-lookout/src/collector/handler.ts';
+import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/handler.ts';
 import { createApiSettings, SettingsError } from './apiSettings.ts';
+import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, type QueueAction } from './codexControls.ts';
+import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
+import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
+import type { Activity, Snapshot } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
 const port = process.env.BOARD_PORT ?? '4780';
@@ -12,20 +16,23 @@ if (!/^\d{1,5}$/.test(port) || Number(port) > 65535) throw new Error('BOARD_PORT
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.map': 'application/json',
+  '.webmanifest': 'application/manifest+json',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.map': 'application/json',
 };
 const collector = new Worker(new URL('./collector.ts', import.meta.url));
 const settings = createApiSettings();
+const messages = createSessionMessages();
 const settingsPath = '/api/v2/settings/summarizer';
-let snapshot: string | undefined;
+let snapshot: Snapshot | undefined;
+let snapshotJson: string | undefined;
 let ready: () => void;
 const initial = new Promise<void>(done => { ready = done; });
 let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 collector.on('message', ({ kind, body, serial, status }) => {
-  if (kind === 'snapshot') { snapshot = JSON.stringify(body); ready(); }
+  if (kind === 'snapshot') { snapshot = body; snapshotJson = JSON.stringify(body); ready(); }
   if (kind === 'unavailable') ready();
-  if (kind === 'timeline') pending.get(serial)?.({ status, body });
+  if (kind === 'detail') pending.get(serial)?.({ status, body });
 });
 collector.on('error', error => { console.error('Collector stopped:', error); process.exit(1); });
 
@@ -34,16 +41,18 @@ function json(response: ServerResponse, code: number, value: unknown, encoded = 
   response.end(encoded ? value : JSON.stringify(value));
 }
 
-async function readSettingsBody(request: IncomingMessage) {
+const bodyLimit = 16 * 1024;
+const messageBodyLimit = IMAGE_DATA_URL_LIMIT + 64 * 1024;
+async function readJsonBody(request: IncomingMessage, limit = bodyLimit) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 16 * 1024) throw new SettingsError('配置请求过大。', 413);
+    if (size > limit) throw new SettingsError('请求内容过大。', 413);
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw new SettingsError('设置格式不正确。'); }
+  catch { throw new SettingsError('请求格式不正确。'); }
 }
 
 async function apiSettings(request: IncomingMessage, response: ServerResponse, operation: 'save' | 'test' | 'models') {
@@ -62,7 +71,7 @@ async function apiSettings(request: IncomingMessage, response: ServerResponse, o
     json(response, 403, { error: '请在本机看板内操作。' });
     return;
   }
-  const body = await readSettingsBody(request);
+  const body = await readJsonBody(request);
   if (operation === 'test') {
     json(response, 200, await settings.test(body));
     return;
@@ -76,17 +85,71 @@ async function apiSettings(request: IncomingMessage, response: ServerResponse, o
   json(response, 200, result.view);
 }
 
-async function timeline(id: string, limit: number) {
+async function collectedDetail(kind: 'timeline' | 'conversation', id: string, limit?: number) {
   await initial;
   return new Promise<{status: number; body: unknown}>(done => {
     const key = ++serial;
     const timer = setTimeout(() => {
       pending.delete(key);
-      done({ status: 500, body: { error: '读取时间线超时' } });
+      done({ status: 500, body: { error: '读取会话记录超时' } });
     }, 8000);
     pending.set(key, value => { clearTimeout(timer); pending.delete(key); done(value); });
-    collector.postMessage({ serial: key, id, limit });
+    collector.postMessage({ kind, serial: key, id, limit });
   });
+}
+
+async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string) {
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    response.setHeader('Allow', 'GET, POST');
+    json(response, 405, { error: 'method-not-allowed' });
+    return;
+  }
+  const submit = request.method === 'POST';
+  let body: unknown;
+  if (submit) {
+    const refused = actionRefusalFor(request, 'board-session-message', messageBodyLimit);
+    if (refused || request.headers.origin !== 'http://' + request.headers.host) {
+      response.setHeader('Connection', 'close');
+      json(response, refused?.status ?? 403, { error: '请在本机看板内发送指令。' });
+      return;
+    }
+    body = await readJsonBody(request, messageBodyLimit);
+  }
+  await initial;
+  const task = snapshot?.tasks.find(item => item.id === id);
+  if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
+  if (submit) {
+    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown } | null;
+    const result = action?.type === 'answer' ? await answerCodexQuestion(task, action)
+      : action?.type === 'model' ? await switchCodexModel(task, action.model)
+        : action?.type === 'queue-edit' || action?.type === 'queue-delete' ? await messages.mutateQueue(task, action as QueueAction)
+        : await messages.submit(task, body);
+    json(response, 200, result);
+    return;
+  }
+  const [detail, controls, queue] = await Promise.all([collectedDetail('conversation', id), codexControls(task), codexQueue(task)]);
+  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'> : undefined;
+  const result = await messages.list(task, data, queue);
+  const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
+  const conversation = data?.conversation?.map(entry => ({
+    ...entry,
+    images: entry.images?.map((image, index) => image ? imagePath + '?' + new URLSearchParams({ message: entry.id, index: String(index) }) : null),
+  }));
+  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, controls });
+}
+
+async function taskChatImage(response: ServerResponse, id: string, url: URL) {
+  const message = url.searchParams.get('message');
+  const index = url.searchParams.get('index');
+  await initial;
+  if (!message || !/^\d$/.test(index ?? '') || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
+  const detail = await collectedDetail('conversation', id);
+  const rows = detail.status === 200 ? (detail.body as Pick<Activity, 'conversation'>).conversation : undefined;
+  const dataUrl = rows?.find(entry => entry.id === message)?.images?.[Number(index)];
+  const image = dataUrl && decodeImage(dataUrl);
+  if (!image) { response.writeHead(404).end(); return; }
+  response.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.body.length });
+  response.end(image.body);
 }
 
 async function staticPage(response: ServerResponse, path: string) {
@@ -122,11 +185,25 @@ const server = createServer(async (request, response) => {
       await apiSettings(request, response, operation);
       return;
     }
+    const messageMatch = /^\/api\/v2\/tasks\/([^/]+)\/messages$/.exec(url.pathname);
+    if (messageMatch) {
+      let id: string;
+      try { id = decodeURIComponent(messageMatch[1]); } catch { json(response, 404, { error: 'not-found' }); return; }
+      await taskMessages(request, response, id);
+      return;
+    }
     if (request.method !== 'GET') { response.setHeader('Allow', 'GET'); json(response, 405, { error: 'method-not-allowed' }); return; }
+    const attachment = /^\/api\/v2\/tasks\/([^/]+)\/chat-image$/.exec(url.pathname);
+    if (attachment) {
+      let id: string;
+      try { id = decodeURIComponent(attachment[1]); } catch { response.writeHead(404).end(); return; }
+      await taskChatImage(response, id, url);
+      return;
+    }
     if (url.pathname === '/api/v2/snapshot') {
       await initial;
-      if (!snapshot) { json(response, 500, { error: '会话采集尚未就绪' }); return; }
-      json(response, 200, snapshot, true);
+      if (!snapshotJson) { json(response, 500, { error: '会话采集尚未就绪' }); return; }
+      json(response, 200, snapshotJson, true);
       return;
     }
     const match = /^\/api\/v2\/tasks\/([^/]+)\/timeline$/.exec(url.pathname);
@@ -135,7 +212,7 @@ const server = createServer(async (request, response) => {
       try { id = decodeURIComponent(match[1]); } catch { json(response, 404, { error: 'not-found' }); return; }
       const rawLimit = url.searchParams.get('limit');
       const limit = rawLimit !== null && /^\d+$/.test(rawLimit) ? Math.min(500, Math.max(1, Number(rawLimit))) : 150;
-      const result = await timeline(id, limit);
+      const result = await collectedDetail('timeline', id, limit);
       json(response, result.status, result.body);
       return;
     }
@@ -143,7 +220,7 @@ const server = createServer(async (request, response) => {
     if (path === '/api' || path.startsWith('/api/')) { json(response, 404, { error: 'not-found' }); return; }
     await staticPage(response, path);
   } catch (error) {
-    if (!response.headersSent && error instanceof SettingsError) json(response, error.status, { error: error.message });
+    if (!response.headersSent && (error instanceof SettingsError || error instanceof SessionMessageError || error instanceof CodexControlError)) json(response, error.status, { error: error.message });
     else if (!response.headersSent) json(response, 500, { error: '读取请求失败' });
     else response.end();
   }

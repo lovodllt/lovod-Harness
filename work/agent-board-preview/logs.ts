@@ -10,11 +10,12 @@ import { frameAt, FRAME_TEXT_MAX, zstdOf } from '../agent-lookout/src/collector/
 import { sessionIdOf } from '../agent-lookout/src/collector/adapters/deepseek-harness/toSession.ts';
 import { geminiCliSessionId } from '../agent-lookout/src/collector/adapters/gemini-cli/toSession.ts';
 import type { Session, SourceId } from '../agent-lookout/src/core/sessions/session.ts';
-import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
+import { CONVERSATION_USER_LIMIT, parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
 import { display, stripContext, time } from './traceFields.ts';
 import { newStats, type Activity } from './types.ts';
 
 export const TAIL_BYTES = 2 * 1024 * 1024;
+const CONVERSATION_TAIL_BYTES = 24 * 1024 * 1024;
 const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const decoder = zstdOf(zlib);
 const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
@@ -58,6 +59,7 @@ const parsers = { codex: parseCodex, 'claude-code': parseClaude, 'gemini-cli': p
 export function createLogReader(env: NodeJS.ProcessEnv) {
   const files = new Map<string, string>();
   const rolloutWrites = new Map<string, number>();
+  const desktopOrigins = new Map<string, Promise<boolean>>();
   const geminiByPath = new Map<string, { ino: number; id: string }>();
   const cache = new Map<string, Cached>();
   const headers = new Map<string, Promise<Session>>();
@@ -118,7 +120,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     return files.get(session.id);
   }
 
-  async function read(session: Session): Promise<Activity> {
+  async function read(session: Session, forConversation = false): Promise<Activity> {
     const parser = parsers[session.source as keyof typeof parsers];
     const path = parser ? await locate(session) : undefined;
     if (!path) return empty();
@@ -128,26 +130,37 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     });
     if (info?.kind !== 'file') return empty();
     const key = `${path}:${info.ino}:${info.mtimeMs}:${info.size}`;
-    const previous = cache.get(session.id);
+    const cacheId = forConversation ? session.id + ':conversation' : session.id;
+    const previous = cache.get(cacheId);
     if (previous?.key === key) return previous.result;
     const result = (async () => {
       const file = await nodeIo.openRegular(path);
       try {
-        const offset = Math.max(0, file.info.size - TAIL_BYTES);
-        const bytes = Buffer.from(await file.read(offset, file.info.size - offset));
-        if (path.endsWith('.zstd')) {
-          const tail = await decodeDshTail(bytes, offset === 0);
-          return parser!(tail.text, tail.truncated);
+        const readTail = async (limit: number) => {
+          const offset = Math.max(0, file.info.size - limit);
+          const startsAtLine = !offset || (await file.read(offset - 1, 1))[0] === 0x0a;
+          const bytes = Buffer.from(await file.read(offset, file.info.size - offset));
+          if (path.endsWith('.zstd')) {
+            const tail = await decodeDshTail(bytes, offset === 0, limit);
+            return { activity: parser!(tail.text, tail.truncated), clipped: tail.truncated };
+          }
+          const boundary = startsAtLine ? -1 : bytes.indexOf(0x0a);
+          const text = !startsAtLine && boundary < 0 ? '' : bytes.subarray(boundary + 1).toString('utf8');
+          return { activity: parser!(text, offset > 0), clipped: offset > 0 };
+        };
+        let result = await readTail(TAIL_BYTES);
+        if (!forConversation) return result.activity;
+        const hasEnough = () => (result.activity.conversation ?? []).filter(message => message.role === 'user').length >= CONVERSATION_USER_LIMIT;
+        if (result.clipped && !hasEnough()) {
+          result = await readTail(CONVERSATION_TAIL_BYTES);
         }
-        const boundary = offset && bytes[0] !== 0x7b ? bytes.indexOf(0x0a) : -1;
-        const text = offset && boundary < 0 && bytes[0] !== 0x7b ? '' : bytes.subarray(boundary + 1).toString('utf8');
-        return parser!(text, offset > 0);
+        return { ...result.activity, conversationClipped: result.clipped && !hasEnough() };
       } finally { await file.close(); }
     })();
-    cache.delete(session.id);
-    cache.set(session.id, { key, result });
+    cache.delete(cacheId);
+    cache.set(cacheId, { key, result });
     while (cache.size > 65) cache.delete(cache.keys().next().value!);
-    try { return await result; } catch (error) { if (cache.get(session.id)?.result === result) cache.delete(session.id); throw error; }
+    try { return await result; } catch (error) { if (cache.get(cacheId)?.result === result) cache.delete(cacheId); throw error; }
   }
 
   async function dirs(parent: string, limit: number) {
@@ -227,8 +240,33 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     const known = new Set(discovered.map(session => session.id));
     const recent = Date.now() - 14 * 86_400_000;
     const selected = extras.filter(entry => entry.updatedAt >= recent && !known.has(entry.id)).slice(0, 60);
-    return [...discovered, ...await Promise.all(selected.map(archived))];
+    const normalized = await Promise.all(discovered.map(async session => {
+      const path = session.source === 'codex' && session.surface === 'vscode' ? files.get(session.id) : undefined;
+      if (!path) return session;
+      let desktop = desktopOrigins.get(path);
+      if (!desktop) {
+        desktop = (async () => {
+          const file = await nodeIo.openRegular(path);
+          try {
+            const bytes = await file.read(0, Math.min(file.info.size, 24 * 1024));
+            const header = JSON.parse(Buffer.from(bytes).toString('utf8').split('\n', 1)[0]);
+            return header.type === 'session_meta' && header.payload?.originator === 'codex_work_desktop';
+          } finally { await file.close(); }
+        })().catch(() => { desktopOrigins.delete(path); return false; });
+        desktopOrigins.set(path, desktop);
+        while (desktopOrigins.size > 150) desktopOrigins.delete(desktopOrigins.keys().next().value!);
+      }
+      return await desktop ? { ...session, surface: 'desktop' as const } : session;
+    }));
+    return [...normalized, ...await Promise.all(selected.map(archived))];
   }
 
-  return { io, read, supplement };
+  function sessionId(session: Session) {
+    const id = session.id.slice(session.id.indexOf(':') + 1);
+    if (session.source === 'gemini-cli') return id.split('.', 1)[0];
+    const file = session.source === 'deepseek-harness' ? files.get(session.id) : undefined;
+    return file ? basename(dirname(file)) : id;
+  }
+
+  return { io, read, supplement, sessionId };
 }

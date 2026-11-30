@@ -5,6 +5,7 @@ import type { Task, Timeline } from "../types";
 import { ago, basename, compactNumber, DEPTH_LABEL, dirname, duration, TOOL_META } from "../format";
 import { StateIcon, StatusPill, ToolMark } from "./ui";
 import { TimelineView } from "./Timeline";
+import { SessionIntervention } from "./SessionIntervention";
 import type { Live } from "../api";
 
 function NowCard({ task, now }: { task: Task; now: number }) {
@@ -26,7 +27,9 @@ function NowCard({ task, now }: { task: Task; now: number }) {
           <div>
             <div className="wb-title">{task.waiting.reason === "permission" ? "需要你批准" : task.waiting.reason === "question" ? "需要你回答" : "需要你处理"}</div>
             {task.waiting.text && <pre className="wb-text">{task.waiting.text}</pre>}
-            <div className="muted small">请到 {TOOL_META[task.tool].name} {task.surface} 中处理</div>
+            <div className="muted small">{task.tool === "codex" && task.waiting.reason === "question"
+              ? "打开会话窗口查看回答方式。"
+              : `请到 ${TOOL_META[task.tool].name} ${task.surface} 中处理`}</div>
           </div>
         </div>
       )}
@@ -135,7 +138,7 @@ function FilesCard({ task }: { task: Task }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now }: { task: Task; timeline: Live<Timeline>; now: number }) {
+export function TaskDetail({ task, timeline, now, connected }: { task: Task; timeline: Live<Timeline>; now: number; connected: boolean }) {
   return (
     <article className="detail">
       <header className="detail-head">
@@ -145,6 +148,7 @@ export function TaskDetail({ task, timeline, now }: { task: Task; timeline: Live
           <div className="dh-meta">
             <StatusPill status={task.status} />
             <span>{TOOL_META[task.tool].name} · {task.surface}</span>
+            {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`}>{task.deviceName}{task.deviceOnline === false ? " · 离线" : ""}</span>}
             {task.cwd && <span className="dh-cwd" title={task.cwd}><FolderOpen size={12} />{task.cwd}</span>}
             <span className={`depth depth-${task.depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[task.depth]}</span>
             <span className="muted">更新于 {ago(task.updatedAt, now)}</span>
@@ -155,6 +159,7 @@ export function TaskDetail({ task, timeline, now }: { task: Task; timeline: Live
       <div className="detail-body">
         <div className="overview">
           <NowCard task={task} now={now} />
+          <SessionIntervention task={task} connected={connected} />
           <PlanCard task={task} />
           <StatsCard task={task} />
           <FilesCard task={task} />
