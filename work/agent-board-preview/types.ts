@@ -1,3 +1,6 @@
+import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
+
+export type BoardSession = Session & { attachedTo?: string };
 export type ToolId = 'codex' | 'claude' | 'gemini' | 'dsh';
 export type TaskStatus = 'working' | 'needs-you' | 'idle' | 'finished' | 'failed' | 'unknown';
 export type StepKind = 'user' | 'message' | 'plan' | 'command' | 'edit' | 'read' | 'search' | 'tool' | 'agent' | 'approval' | 'wait' | 'turn' | 'error';
@@ -28,7 +31,7 @@ export type Activity = {
   depth: 'full' | 'partial' | 'session-only'; truncated: boolean;
 };
 export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 'turn' | 'stats' | 'files' | 'tokens' | 'depth'> & {
-  id: string; sessionId?: string; tool: ToolId; surface: string; title: string; project?: string; cwd?: string; status: TaskStatus;
+  id: string; sessionId?: string; attachedTo?: string; tool: ToolId; surface: string; title: string; project?: string; cwd?: string; status: TaskStatus;
   statusSince?: number; statusBasis?: string; waiting?: Waiting; headline: string; headlineSource: 'llm' | 'rules'; stage?: TaskStage; updatedAt: number;
 };
 export type Snapshot = {

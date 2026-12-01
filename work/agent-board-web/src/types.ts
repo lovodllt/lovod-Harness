@@ -37,6 +37,7 @@ export type PlanItem = { text: string; status: "done" | "active" | "pending" };
 export type Task = {
   id: string;
   sessionId?: string;
+  attachedTo?: string;
   tool: ToolId;
   surface: string;
   title: string;

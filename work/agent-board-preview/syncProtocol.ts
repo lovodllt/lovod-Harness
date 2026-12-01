@@ -86,7 +86,7 @@ export function compactSnapshot(raw: unknown): Snapshot {
     task && typeof task.id === 'string' && task.id.length <= 435 && typeof task.title === 'string' &&
     tools.has(task.tool) && TASK_STATUSES.includes(task.status) && Number.isFinite(task.updatedAt),
   ).map(task => ({
-    id: task.id, sessionId: label(task.sessionId, 435), tool: task.tool, title: task.title.slice(0, 240), surface: label(task.surface, 60) ?? '',
+    id: task.id, sessionId: label(task.sessionId, 435), attachedTo: label(task.attachedTo, 435), tool: task.tool, title: task.title.slice(0, 240), surface: label(task.surface, 60) ?? '',
     project: label(task.project, 120), status: task.status, statusSince: task.statusSince, updatedAt: task.updatedAt,
     headline: label(task.headline) ?? '', headlineSource: task.headlineSource === 'llm' ? 'llm' : 'rules', depth: task.depth, turn: task.turn,
     stage: task.stage && {

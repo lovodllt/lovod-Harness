@@ -7,6 +7,7 @@ test('sync snapshot shares progress while deferring chat and local file context'
     tools: [{ id: 'codex', name: 'Codex', surfaces: ['CLI'], counts: {} }],
     tasks: [{
       id: 'codex:same-id', tool: 'codex', surface: 'CLI', title: 'Tests', status: 'working', updatedAt: 1,
+      attachedTo: 'codex:parent',
       stage: { source: 'rules', task: '跑测试', progress: '已通过三组', raw: 'private' },
       goal: 'private goal', lastMessage: { text: 'private chat' }, cwd: '/private',
       current: { command: 'private command' }, waiting: { reason: 'question', text: 'private question' },
@@ -15,6 +16,7 @@ test('sync snapshot shares progress while deferring chat and local file context'
   assert.deepEqual(result.tasks[0].stage, { source: 'rules', task: '跑测试', progress: '已通过三组', at: undefined });
   for (const key of ['goal', 'lastMessage', 'cwd', 'current']) assert.ok(!Object.hasOwn(result.tasks[0], key));
   assert.deepEqual(result.tasks[0].waiting, { reason: 'question' });
+  assert.equal(result.tasks[0].attachedTo, 'codex:parent');
 });
 
 test('a sync connector accepts only explicit local task routes', async () => {

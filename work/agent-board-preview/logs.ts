@@ -15,6 +15,7 @@ import { geminiCliSessionId } from '../agent-lookout/src/collector/adapters/gemi
 import { geminiCliFolder, geminiCliSeatbeltFolder } from '../agent-lookout/src/collector/adapters/gemini-cli/index.ts';
 import type { Session, SourceId } from '../agent-lookout/src/core/sessions/session.ts';
 import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
+import { createCodexAttachmentReader } from './codexAttachments.ts';
 import { readConversationLog } from './conversationHistory.ts';
 import { HISTORY_AVAILABLE_MS } from './sessionVisibility.ts';
 import { display, stripContext, time } from './traceFields.ts';
@@ -74,6 +75,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
   const cliBrain = join(resolve(env.AGENT_LOOKOUT_ANTIGRAVITY_HOME?.trim() || join(home, '.gemini', 'antigravity-cli')), 'brain');
   const codexHome = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || join(home, '.codex'));
   const codexIndex = createSessionIndexReader(join(codexHome, 'session_index.jsonl'), nodeIo);
+  const codexAttachments = createCodexAttachmentReader(codexHome, codexIndex.names);
   const rollouts = createRolloutFinder({ sessionsDir: join(codexHome, 'sessions'), io: {
     ...nodeIo, async readdir(path) { return [...new Set((await nodeIo.readdir(path)).map(name => name.replace(/\.jsonl\.zst$/, '.jsonl')))]; },
   } });
@@ -92,6 +94,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       const codexId = threadIdOfRollout(name);
       if (codexId) {
         const id = 'codex:' + codexId;
+        await codexAttachments.remember(path, codexId, file);
         if (files.get(id) === path || file.info.mtimeMs >= (rolloutWrites.get(id) ?? -Infinity)) {
           rolloutWrites.set(id, file.info.mtimeMs);
           files.set(id, path);
@@ -331,6 +334,11 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
   async function supplement(discovered: Session[]) {
     if (Date.now() - lastScan > 60_000) { extras = await scan(); lastScan = Date.now(); }
     const known = new Set(discovered.map(session => session.id));
+    const attached = (await codexAttachments.current()).filter(({ session }) => !known.has(session.id));
+    for (const { session, path } of attached) {
+      files.set(session.id, path);
+      known.add(session.id);
+    }
     const recent = Date.now() - HISTORY_AVAILABLE_MS;
     const selected = extras.filter(entry => entry.updatedAt >= recent && !known.has(entry.id)).slice(0, 100);
     for (const entry of selected) files.set(entry.id, entry.path);
@@ -339,7 +347,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       return path && await isCodexDesktop(path) ? { ...session, surface: 'desktop' as const } : session;
     }));
     const history = await Promise.all(selected.map(archived));
-    return [...normalized, ...history.filter((entry): entry is Session => !!entry)];
+    return [...normalized, ...attached.map(({ session }) => session), ...history.filter((entry): entry is Session => !!entry)];
   }
 
   function sessionId(session: Session) {

@@ -135,7 +135,8 @@ function aggregate() {
       else tools.set(tool.id, { ...tool, counts: Object.fromEntries(TASK_STATUSES.map(status => [status, 0])) as typeof tool.counts });
     }
     return snapshot.tasks.map(task => ({
-      ...task, id: device.id + '|' + task.id, deviceId: device.id, deviceName: device.name, deviceOnline: device.online,
+      ...task, id: device.id + '|' + task.id, attachedTo: task.attachedTo ? device.id + '|' + task.attachedTo : undefined,
+      deviceId: device.id, deviceName: device.name, deviceOnline: device.online,
     }));
   });
   tasks.sort((left, right) => Number(right.deviceOnline) - Number(left.deviceOnline)

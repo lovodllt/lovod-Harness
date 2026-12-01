@@ -24,7 +24,7 @@ import { rulesStage } from './taskStage.ts';
 import { display } from './traceFields.ts';
 import { detectedTools } from './tools.ts';
 import { DEFAULT_TIMELINE_BYTES, limitTimeline } from './timelineBudget.ts';
-import { newStats, type Activity, type Snapshot, type Task, type ToolId, type TaskStatus, type Waiting } from './types.ts';
+import { newStats, type Activity, type BoardSession, type Snapshot, type Task, type ToolId, type TaskStatus, type Waiting } from './types.ts';
 
 const env = { ...process.env, AGENT_LOOKOUT_CLAUDE_FEED: 'off', AGENT_LOOKOUT_WAITING_TEXT: 'off', AGENT_LOOKOUT_LAST_MESSAGE: 'off', AGENT_LOOKOUT_ANSWER: 'off', AGENT_LOOKOUT_STOP: 'off' };
 const logs = createLogReader(env);
@@ -44,7 +44,7 @@ const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unkno
 let sessions = new Map<string, Session>();
 let loggedFailure = '';
 const updated = (session: Session) => Math.floor(session.lastWriteAt ?? session.statusSince ?? session.startedAt ?? 0);
-function asTask(session: Session, parsed?: Activity): Task {
+function asTask(session: BoardSession, parsed?: Activity): Task {
   const { status, statusSince, statusBasis } = resolveTaskStatus(session, parsed);
   const waitingReason = session.waitingReason === 'permission' || session.waitingReason === 'question' ? session.waitingReason : 'other';
   let waiting: Waiting | undefined;
@@ -58,7 +58,7 @@ function asTask(session: Session, parsed?: Activity): Task {
   const projectless = session.source === 'codex' && session.cwd
     && /^\d{4}-\d{2}-\d{2}[/\\][^/\\]+(?:[/\\]|$)/.test(relative(generatedWorkspaces, session.cwd));
   return {
-    id: session.id, sessionId: logs.sessionId(session), tool: provider[session.source], title,
+    id: session.id, sessionId: logs.sessionId(session), attachedTo: session.attachedTo, tool: provider[session.source], title,
     surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
     project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: updated(session), status,
     statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: parsed?.turn,

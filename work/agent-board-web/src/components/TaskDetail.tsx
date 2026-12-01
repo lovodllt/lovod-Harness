@@ -1,5 +1,5 @@
 import {
-  Bot, Coins, FileDiff, FolderOpen, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
+  ArrowLeft, Bot, ChevronRight, Coins, FileDiff, FolderOpen, GitFork, Info, Globe, Puzzle, ShieldAlert, Sparkles, Target, Terminal, Activity,
 } from "lucide-react";
 import type { Task, Timeline } from "../types";
 import { ago, basename, compactNumber, DEPTH_LABEL, dirname, duration, TOOL_META } from "../format";
@@ -139,8 +139,9 @@ function FilesCard({ task }: { task: Task }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected, messageLimit }: {
+export function TaskDetail({ task, timeline, now, connected, messageLimit, parentTask, relatedTasks, onSelectRelated }: {
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; messageLimit: UserMessageLimit;
+  parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void;
 }) {
   return (
     <article className="detail">
@@ -156,6 +157,11 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit }: {
             <span className={`depth depth-${task.depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[task.depth]}</span>
             <span className="muted">更新于 {ago(task.updatedAt, now)}</span>
           </div>
+          {parentTask && <button type="button" className="parent-session-link" title={parentTask.title}
+            onClick={() => onSelectRelated(parentTask.id)}>
+            <ArrowLeft size={14} aria-hidden="true" />
+            返回主会话<span className="parent-session-title">{parentTask.title}</span>
+          </button>}
         </div>
       </header>
 
@@ -163,6 +169,19 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit }: {
         <div className="overview">
           <NowCard task={task} now={now} />
           <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} />
+          {relatedTasks.length > 0 && <details className="card related-sessions-card">
+            <summary><GitFork size={14} />关联会话 <span>{relatedTasks.length}</span><ChevronRight size={14} className="related-sessions-disclosure" /></summary>
+            <ul className="related-sessions">
+              {relatedTasks.map(related => <li key={related.id}>
+                <button type="button" onClick={() => onSelectRelated(related.id)}>
+                  <StatusPill status={related.status} />
+                  <span>{related.title}</span>
+                  <time dateTime={new Date(related.updatedAt).toISOString()}>{ago(related.updatedAt, now)}</time>
+                  <ChevronRight size={14} />
+                </button>
+              </li>)}
+            </ul>
+          </details>}
           <PlanCard task={task} />
           <StatsCard task={task} />
           <FilesCard task={task} />

@@ -1,16 +1,19 @@
-import { Copy, FileDiff, Sparkles, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, FileDiff, GitFork, Sparkles, Terminal } from "lucide-react";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Task, ToolId } from "../types";
+import type { TaskBranch } from "../taskTree";
 import { ago, duration, TOOL_META } from "../format";
 import { StatusDot, ToolMark } from "./ui";
 
 type Props = {
-  tasks: Task[];
+  groups: [ToolId, TaskBranch[]][];
   grouped: boolean;
   selectedId: string | null;
   onSelect: (id: string) => void;
   now: number;
+  collapsed: ReadonlySet<string>;
+  onToggleBranch: (id: string) => void;
 };
 
 function PlanMini({ task }: { task: Task }) {
@@ -31,6 +34,7 @@ function Row({ task, selected, onSelect, onMenu, now }: {
   const running = task.status === "working" && task.turn && !task.turn.endedAt;
   return (
     <button
+      type="button"
       className={`task-row st-${task.status}${selected ? " selected" : ""}`}
       onClick={onSelect}
       onContextMenu={event => onMenu(event, task)}
@@ -68,7 +72,7 @@ function Row({ task, selected, onSelect, onMenu, now }: {
   );
 }
 
-export function TaskList({ tasks, grouped, selectedId, onSelect, now }: Props) {
+export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed, onToggleBranch }: Props) {
   const [menu, setMenu] = useState<{ value: string; left: number; top: number; opener: HTMLButtonElement }>();
   const [notice, setNotice] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
@@ -129,26 +133,41 @@ export function TaskList({ tasks, grouped, selectedId, onSelect, now }: Props) {
     opener.focus({ preventScroll: true });
   }
 
-  const renderRow = (task: Task) => <Row key={task.id} task={task} selected={task.id === selectedId}
-    onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />;
-  const groups = new Map<ToolId, Task[]>();
-  if (grouped) for (const t of tasks) {
-    if (!groups.has(t.tool)) groups.set(t.tool, []);
-    groups.get(t.tool)!.push(t);
+  function renderBranch({ task, children }: TaskBranch) {
+    const expanded = !collapsed.has(task.id);
+    const branchId = `task-branch-${encodeURIComponent(task.id)}`;
+    const toggleLabel = `${expanded ? "折叠" : "展开"}关联会话 · ${task.title}`;
+    return (
+      <li key={task.id}>
+        <div className="task-node-row">
+          <Row task={task} selected={task.id === selectedId} onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />
+          {children.length > 0 && (
+            <button type="button" className="task-branch-toggle" aria-expanded={expanded} aria-controls={branchId}
+              aria-label={toggleLabel} title={toggleLabel} onClick={() => onToggleBranch(task.id)}>
+              <GitFork size={13} aria-hidden="true" />
+              <span>{children.length}</span>
+              {expanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+            </button>
+          )}
+        </div>
+        {children.length > 0 && <ul className="task-children" id={branchId} hidden={!expanded}>{expanded && children.map(renderBranch)}</ul>}
+      </li>
+    );
   }
+
   return <>
-    {!tasks.length ? <div className="empty">没有符合条件的任务</div> :
+    {!groups.length ? <div className="empty">没有符合条件的任务</div> :
     <div className="task-list">
-      {grouped ? Array.from(groups).map(([tool, list]) => (
+      {groups.map(([tool, branches]) => (
         <section key={tool} className="group">
-          <header className="group-head">
+          {grouped && <header className="group-head">
             <ToolMark tool={tool} size={18} />
             <span>{TOOL_META[tool]?.name ?? tool}</span>
-            <span className="group-count">{list.length}</span>
-          </header>
-          {list.map(renderRow)}
+            <span className="group-count">{branches.reduce((sum, branch) => sum + branch.matchCount, 0)}</span>
+          </header>}
+          <ul className="task-roots">{branches.map(renderBranch)}</ul>
         </section>
-      )) : tasks.map(renderRow)}
+      ))}
     </div>}
     {menu && createPortal(
       <div ref={menuRef} role="menu" aria-label="会话操作" className="task-context-menu" style={{ left: menu.left, top: menu.top }}
