@@ -226,13 +226,16 @@ pre, code { font-family: var(--mono); }
 .group-count { color: var(--text-3); font-weight: 500; }
 
 .task-roots, .task-children { list-style: none; margin: 0; padding: 0; }
-.task-node-row { display: flex; align-items: flex-start; gap: 3px; margin: 1px 6px; }
+.task-node-row {
+  display: flex; align-items: flex-start; gap: 3px; margin: 1px 6px;
+  border: 1px solid transparent; border-radius: var(--r);
+}
+.task-node-row.selected { background: var(--select); border-color: var(--select-line); }
 .task-row {
   display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 4px;
-  padding: 9px 10px 9px 12px; border-radius: var(--r); border: 1px solid transparent; position: relative;
+  padding: 9px 10px 9px 12px; border-radius: var(--r); position: relative;
 }
-.task-row:hover { background: var(--hover); }
-.task-row.selected { background: var(--select); border-color: var(--select-line); }
+.task-node-row:not(.selected):hover { background: var(--hover); }
 .task-branch-toggle {
   display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; min-height: 27px; margin: 5px 2px 0 0;
   border-radius: 5px; color: var(--text-2); font-size: 11px;

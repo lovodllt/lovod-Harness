@@ -35,7 +35,7 @@ function Row({ task, selected, onSelect, onMenu, now }: {
   return (
     <button
       type="button"
-      className={`task-row st-${task.status}${selected ? " selected" : ""}`}
+      className={`task-row st-${task.status}`}
       onClick={onSelect}
       onContextMenu={event => onMenu(event, task)}
       aria-current={selected}
@@ -134,13 +134,14 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
   }
 
   function renderBranch({ task, children }: TaskBranch) {
+    const selected = task.id === selectedId;
     const expanded = !collapsed.has(task.id);
     const branchId = `task-branch-${encodeURIComponent(task.id)}`;
     const toggleLabel = `${expanded ? "折叠" : "展开"}关联会话 · ${task.title}`;
     return (
       <li key={task.id}>
-        <div className="task-node-row">
-          <Row task={task} selected={task.id === selectedId} onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />
+        <div className={`task-node-row${selected ? " selected" : ""}`}>
+          <Row task={task} selected={selected} onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />
           {children.length > 0 && (
             <button type="button" className="task-branch-toggle" aria-expanded={expanded} aria-controls={branchId}
               aria-label={toggleLabel} title={toggleLabel} onClick={() => onToggleBranch(task.id)}>
