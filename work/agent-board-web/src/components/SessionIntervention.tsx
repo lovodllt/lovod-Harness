@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Plus, X } from "lucide-react";
 import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
+import { ANDROID, loadBoardImage } from "../boardTransport";
 import { duration, TOOL_META } from "../format";
 import type { ConversationEntry, MessageMode, SessionMessage, Task } from "../types";
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
@@ -24,6 +25,21 @@ const ChatText = memo(function ChatText({ text, role }: Pick<ConversationEntry, 
   </Suspense>;
 });
 
+function AndroidBoardImage({ path, alt }: { path: string; alt: string }) {
+  const [image, setImage] = useState("");
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void loadBoardImage(path).then(
+      value => { if (active) setImage(value); },
+      () => { if (active) setFailed(true); },
+    );
+    return () => { active = false; };
+  }, [path]);
+  return image ? <img src={image} alt={alt} loading="lazy" />
+    : <span className="chat-image-placeholder"><ImageIcon size={15} />{failed ? "图片暂时无法读取" : "正在读取图片…"}</span>;
+}
+
 function MessageContents({ text, role, images, files }: Pick<ConversationEntry, "text" | "role" | "images" | "files">) {
   return <>
     {!!files?.length && <div className="chat-file-list" aria-label="文件附件">
@@ -35,9 +51,12 @@ function MessageContents({ text, role, images, files }: Pick<ConversationEntry, 
           </details>)}
     </div>}
     {!!images?.length && <div className="chat-images">
-      {images.map((url, index) => url
-        ? <img key={index} src={url} alt={`图片附件 ${index + 1}`} loading="lazy" />
-        : <span key={index} className="chat-image-placeholder"><ImageIcon size={15} />图片附件</span>)}
+      {images.map((url, index) => {
+        if (!url) return <span key={index} className="chat-image-placeholder"><ImageIcon size={15} />图片附件</span>;
+        const alt = `图片附件 ${index + 1}`;
+        return ANDROID && url.startsWith("/api/") ? <AndroidBoardImage key={url} path={url} alt={alt} />
+          : <img key={index} src={url} alt={alt} loading="lazy" />;
+      })}
     </div>}
     <ChatText text={text} role={role} />
   </>;

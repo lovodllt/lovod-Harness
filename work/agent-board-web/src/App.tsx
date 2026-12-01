@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
+import { ArrowLeft, Link2, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
 import { demoSnapshot } from "./mock";
 import type { Task, TaskStatus, ToolId } from "./types";
@@ -39,10 +39,10 @@ function useTheme() {
   return [theme, setTheme] as const;
 }
 
-export default function App() {
+export default function App({ onConnectionSettings }: { onConnectionSettings?: () => void }) {
   const snap = useSnapshot();
   const offline = !snap.data && !!snap.error;
-  const data = snap.data ?? (offline ? demoSnapshot() : undefined);
+  const data = snap.data ?? (offline && !onConnectionSettings ? demoSnapshot() : undefined);
   const now = useNow();
   const [theme, setTheme] = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -168,7 +168,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className={onConnectionSettings ? "app app-android" : "app"}>
       <header className="topbar">
         <div className="brand"><Radar size={18} /><span>lovod-lookout</span></div>
         <div className="kpis">
@@ -190,11 +190,14 @@ export default function App() {
             </span>
           )}
           <span className={`live${offline ? " off" : ""}`} title={snap.error}>
-            {offline ? <><WifiOff size={12} />后端未连接 · 演示数据</> : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
+            {offline ? <><WifiOff size={12} />{onConnectionSettings ? "看板离线" : "后端未连接 · 演示数据"}</>
+              : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
           {devices && !readOnly && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
             <Monitor size={16} /><strong>设备管理</strong><span>{devices.filter(item => item.online).length}/{devices.length}</span>
           </button>}
+          {onConnectionSettings && <button type="button" className="icon-btn connection-entry" onClick={onConnectionSettings}
+            title="连接设置" aria-label="连接设置" aria-haspopup="dialog">{snap.error ? <WifiOff size={17} /> : <Link2 size={17} />}</button>}
           <button className="icon-btn lg" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="切换主题">
             {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
           </button>
@@ -202,7 +205,11 @@ export default function App() {
       </header>
 
       {!data ? (
-        <div className="boot"><div className="spinner" style={{ width: 22, height: 22 }} />正在读取本机 AI 会话…</div>
+        offline && onConnectionSettings
+          ? <div className="boot"><WifiOff size={22} /><p>看板离线。请检查 Tailscale 和同步主机。</p>
+            <button className="sync-secondary" onClick={onConnectionSettings}>连接设置</button></div>
+          : <div className="boot"><div className="spinner" style={{ width: 22, height: 22 }} />
+            {onConnectionSettings ? "正在连接看板…" : "正在读取本机 AI 会话…"}</div>
       ) : (
         <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
           <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool}

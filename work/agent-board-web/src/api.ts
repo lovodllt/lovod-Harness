@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
+import { ANDROID, boardFetch } from "./boardTransport";
 import type { CodexQuestionAnswer, ConversationEntry, MessageMode, QueuedMessage, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
 
-export const DEMO = new URLSearchParams(location.search).has("demo");
+export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
 const POLL_MS = 3000;
 const SUMMARIZER_SETTINGS = "/api/v2/settings/summarizer";
 
@@ -32,7 +33,7 @@ function withTimeout(ms: number, signal?: AbortSignal): AbortSignal {
 }
 
 async function postSettings<T>(path: string, form: SummarySettingsForm, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(path, {
+  const response = await boardFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Board-Settings": "1" },
     body: JSON.stringify(form),
@@ -50,7 +51,7 @@ export const readSummaryModels = (connection: Pick<SummarySettingsForm, "baseUrl
   postSettings<{ models: string[]; baseUrl?: string }>(SUMMARIZER_SETTINGS + "/models", { ...connection, enabled: false, model: "" }, signal);
 
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const r = await fetch(url, { signal, cache: "no-store" });
+  const r = await boardFetch(url, { signal, cache: "no-store" });
   if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
   return (await r.json()) as T;
 }
@@ -122,7 +123,7 @@ export function readEarlierMessages(id: string, before: string, limit: number, s
 export class MessageRequestError extends Error {}
 
 async function postSessionAction<T>(id: string, body: unknown, reportServerError = false) {
-  const response = await fetch(messagesUrl(id), {
+  const response = await boardFetch(messagesUrl(id), {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Agent-Lookout-Action": "board-session-message" },
     body: JSON.stringify(body),
@@ -156,7 +157,7 @@ export const readSyncInfo = (signal?: AbortSignal) =>
   getJson<{ devices: SyncDevice[]; url: string; bundle?: string }>("/api/sync/devices", signal);
 
 async function postSync<T>(path: string) {
-  const response = await fetch(path, {
+  const response = await boardFetch(path, {
     method: "POST", headers: { "Content-Type": "application/json", "X-Board-Sync": "1" }, body: "{}",
     signal: AbortSignal.timeout(6000),
   });

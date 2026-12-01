@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download, Link2, Monitor, X } from "lucide-react";
 import { createDevicePairing, readSyncInfo, removeSyncDevice } from "../api";
+import { ANDROID, boardDownloadUrl } from "../boardTransport";
 import { ago } from "../format";
 import type { SyncDevice } from "../types";
 
@@ -56,7 +57,8 @@ export function SyncDevices({ devices, now, onClose }: { devices: SyncDevice[]; 
         </li>)}
       </ul>
       <div className="sync-pair-actions">
-        {info?.bundle && <a className="sync-secondary" href={info.bundle} download><Download size={15} />下载电脑端</a>}
+        {info?.bundle && <a className="sync-secondary" href={boardDownloadUrl(info.bundle)}
+          target={ANDROID ? "_blank" : undefined} rel={ANDROID ? "noreferrer" : undefined} download={!ANDROID}><Download size={15} />下载电脑端</a>}
         <button type="button" className="sync-primary" disabled={busy} onClick={() => void run(async () => {
           setPair({ ...await createDevicePairing(), existing: devices.map(device => device.id) });
         })}>

@@ -1,0 +1,67 @@
+import { Capacitor, CapacitorHttp } from "@capacitor/core";
+
+export const ANDROID = Capacitor.getPlatform() === "android";
+const storageKey = "lookout-sync-origin";
+
+export function parseSyncAddress(value: string): string {
+  let url: URL;
+  try { url = new URL(value.trim()); }
+  catch { throw new Error("请输入完整的 HTTPS 同步地址。"); }
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("请输入看板首页的 HTTPS 地址。");
+  }
+  return url.origin;
+}
+
+export function savedSyncAddress() {
+  try { return parseSyncAddress(localStorage.getItem(storageKey) ?? ""); }
+  catch { return ""; }
+}
+
+export function saveSyncAddress(origin: string) {
+  localStorage.setItem(storageKey, origin);
+}
+
+function targetApi(path: string, origin: string) {
+  if (!origin) throw new Error("请先连接同步看板。");
+  const url = new URL(path, origin);
+  if (!path.startsWith("/api/") || url.origin !== origin || !url.pathname.startsWith("/api/") || url.hash) {
+    throw new Error("无效的看板接口地址。");
+  }
+  return url.href;
+}
+
+export async function boardFetch(path: string, init: RequestInit = {}, origin?: string): Promise<Response> {
+  if (!ANDROID) return fetch(path, init);
+  const base = origin ?? savedSyncAddress();
+  const url = targetApi(path, base);
+  const method = init.method ?? "GET";
+  const headers = Object.fromEntries(new Headers(init.headers));
+  // Android's HTTP client uses the same authenticated gateway and write contract as the web app.
+  if (method === "POST") headers.Origin = base;
+  const data = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
+  init.signal?.throwIfAborted();
+  const result = await CapacitorHttp.request({
+    url, method, headers, data, disableRedirects: true, connectTimeout: 5000, readTimeout: 15_000, responseType: "text",
+  });
+  init.signal?.throwIfAborted();
+  const body = [204, 205, 304].includes(result.status) ? null
+    : typeof result.data === "string" ? result.data : JSON.stringify(result.data);
+  return new Response(body, { status: result.status, headers: result.headers });
+}
+
+export async function loadBoardImage(path: string) {
+  const url = targetApi(path, savedSyncAddress());
+  const result = await CapacitorHttp.get({
+    url, responseType: "blob", disableRedirects: true, connectTimeout: 5000, readTimeout: 15_000,
+  });
+  const mime = new Headers(result.headers).get("content-type") ?? "";
+  if (result.status !== 200 || !/^image\/(?:png|jpe?g|gif|webp)$/i.test(mime) || typeof result.data !== "string") {
+    throw new Error("图片暂时无法读取。");
+  }
+  return `data:${mime};base64,${result.data.replace(/\s/g, "")}`;
+}
+
+export function boardDownloadUrl(path: string) {
+  return ANDROID ? targetApi(path, savedSyncAddress()) : path;
+}
