@@ -4,7 +4,8 @@ import { relative, resolve } from 'node:path';
 import { createAntigravityAppAdapter } from '../agent-lookout/src/collector/adapters/antigravity/app/index.ts';
 import { createAntigravityAdapter } from '../agent-lookout/src/collector/adapters/antigravity/cli/index.ts';
 import { createClaudeCodeAdapter } from '../agent-lookout/src/collector/adapters/claude-code/index.ts';
-import { createCodexAdapter } from '../agent-lookout/src/collector/adapters/codex/index.ts';
+import { CODEX_HOME_ENV, CODEX_OWN_HOME_ENV, createCodexAdapter } from '../agent-lookout/src/collector/adapters/codex/index.ts';
+import { WRITER_LOCK_DIR } from '../agent-lookout/src/collector/adapters/codex/writerLocks.ts';
 import { createDeepseekHarnessAdapter } from '../agent-lookout/src/collector/adapters/deepseek-harness/index.ts';
 import { createGeminiCliAdapter } from '../agent-lookout/src/collector/adapters/gemini-cli/index.ts';
 import { createEventStore } from '../agent-lookout/src/collector/eventStore.ts';
@@ -12,6 +13,7 @@ import { createHistoryStore } from '../agent-lookout/src/collector/historyStore.
 import { createPoller } from '../agent-lookout/src/collector/poller.ts';
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
+import { settleCodexWriterLocks } from './codexWriterLocks.ts';
 import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
@@ -26,6 +28,7 @@ import { newStats, type Activity, type Snapshot, type Task, type ToolId, type Ta
 
 const env = { ...process.env, AGENT_LOOKOUT_CLAUDE_FEED: 'off', AGENT_LOOKOUT_WAITING_TEXT: 'off', AGENT_LOOKOUT_LAST_MESSAGE: 'off', AGENT_LOOKOUT_ANSWER: 'off', AGENT_LOOKOUT_STOP: 'off' };
 const logs = createLogReader(env);
+const codexLocks = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || resolve(homedir(), '.codex'), WRITER_LOCK_DIR);
 const claude = createClaudeCodeAdapter({ env });
 let summarizer = createSummarizer(await readSummarizerConfig());
 const poller = createPoller({ adapters: [
@@ -66,7 +69,7 @@ function asTask(session: Session, parsed?: Activity): Task {
 async function refresh() {
   try {
     const [{ sessions: observedSessions }, installed] = await Promise.all([poller.pollOnce(), detectedTools()]);
-    const discovered = await logs.supplement(observedSessions);
+    const discovered = await settleCodexWriterLocks(await logs.supplement(observedSessions), codexLocks);
     const now = Date.now();
     const detected = new Set(installed.keys());
     for (const session of discovered) {

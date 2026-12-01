@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as zlib from 'node:zlib';
+import { activeLinuxLocks } from './codexWriterLocks.ts';
 import { decodeDshTail } from './logs.ts';
 import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
 import { DAY_MS, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
@@ -144,4 +145,13 @@ test('recent active sessions can establish tool presence when the adapter does n
   assert.equal(sessionShowsToolInUse({ ...recent, alive: false }, now), false);
   assert.equal(sessionShowsToolInUse({ ...recent, lastWriteAt: 1 }, now + 1), false);
   assert.equal(sessionShowsToolInUse({ ...recent, status: 'idle', alive: true }, now), true);
+});
+
+test('the Linux lock table distinguishes devices and ignores processes that are still waiting for a lock', () => {
+  const table = [
+    '68: FLOCK  ADVISORY  WRITE 2248057 103:02:70819149 0 EOF',
+    '68: -> FLOCK  ADVISORY  WRITE 2249057 103:02:70819151 0 EOF',
+    '69: OFDLCK ADVISORY  WRITE -1 00:10a:70819149 0 EOF',
+  ].join('\n');
+  assert.deepEqual([...activeLinuxLocks(table)], ['66306:70819149', '1048586:70819149']);
 });
