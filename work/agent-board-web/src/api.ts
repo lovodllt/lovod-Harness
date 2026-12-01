@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
-import type { CodexQuestionAnswer, ConversationEntry, MessageMode, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
+import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
 const POLL_MS = 3000;
@@ -138,7 +138,8 @@ async function postSessionAction<T>(id: string, body: unknown) {
 }
 
 export const sendSessionMessage = (id: string, body: {
-  requestId: string; text: string; mode: MessageMode; images?: string[]; files?: { name: string; data: string }[]; model?: string;
+  requestId: string; text: string; mode: MessageAction; images?: string[]; files?: { name: string; data: string }[];
+  model?: string; expectedTurnId?: string;
 }) => postSessionAction<SessionMessage>(id, body);
 
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>

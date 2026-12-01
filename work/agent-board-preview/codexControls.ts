@@ -61,6 +61,17 @@ async function readThread(connection: CodexConnection, threadId: string) {
   return read.thread;
 }
 
+async function currentTurn(connection: CodexConnection, threadId: string, thread: NativeThread) {
+  const flags = thread.status?.activeFlags ?? [];
+  if (thread.status?.type !== 'active' || thread.canAcceptDirectInput === false
+    || flags.includes('waitingOnUserInput') || flags.includes('waitingOnApproval')) return;
+  const turns = await connection.request<{ data?: { id?: string; status?: string }[] }>('thread/turns/list', {
+    threadId, limit: 1, sortDirection: 'desc',
+  });
+  const turn = turns?.data?.[0];
+  if (turn?.status === 'inProgress' && typeof turn.id === 'string') return turn.id;
+}
+
 const catalog = new Map<string, { until: number; promise: Promise<Model[]> }>();
 function readModels(connection: CodexConnection, provider?: string) {
   const key = provider ?? '';
@@ -152,12 +163,16 @@ export async function codexControls(task: ControlTask) {
       watch.subscribed ??= connection.request('thread/resume', { threadId: id, excludeTurns: true }).catch(() => { watch.subscribed = undefined; });
       await watch.subscribed;
     }
-    const models = await readModels(connection, thread.modelProvider).catch(() => []);
+    const [models, steerTurnId] = await Promise.all([
+      readModels(connection, thread.modelProvider).catch(() => []),
+      currentTurn(connection, id, thread).catch(() => undefined),
+    ]);
     return {
       model: thread.model ?? undefined,
       models,
       canChangeModel: models.length > 0 && (status === 'active' || status === 'idle' || (status === 'notLoaded' && canResume(task))),
       modelOnSend: status === 'notLoaded',
+      steerTurnId,
       waitingOnQuestion,
       prompts: [...watch.pending.values()].map(({ id: promptId, questions }) => ({
         id: promptId,
@@ -226,18 +241,31 @@ export async function answerCodexQuestion(task: ControlTask, body: { questionId?
   }
 }
 
-type NativeMessage = { text: string; images: string[]; requestId: string; mode: 'queue' | 'resume'; model?: string; mayResume: boolean };
-export async function sendNativeCodexMessage(threadId: string, message: NativeMessage) {
+type NativeMessage = {
+  text: string; images: string[]; requestId: string; mode: 'queue' | 'resume' | 'steer';
+  model?: string; mayResume: boolean; expectedTurnId?: string;
+};
+export async function sendNativeCodexMessage(threadId: string, message: NativeMessage, connect = connectCodex) {
   let connection: CodexConnection | undefined;
   let attempted = false;
   let queued = false;
   let queuedId: string | undefined;
   const resumeWarning = () => ({ state: 'queued', queueId: queuedId, detail: '消息已排队，暂时无法启动原会话。' } as const);
   try {
-    connection = await connectCodex();
+    connection = await connect();
     const thread = await readThread(connection, threadId);
     const status = thread.status?.type;
     const input = [{ type: 'text', text: message.text, text_elements: [] }, ...message.images.map(url => ({ type: 'image', url }))];
+    if (message.mode === 'steer') {
+      const expectedTurnId = message.expectedTurnId;
+      if (!expectedTurnId || await currentTurn(connection, threadId, thread) !== expectedTurnId) {
+        return { state: 'rejected', detail: '这轮已结束或暂时无法接收引导，草稿已保留。' } as const;
+      }
+      attempted = true;
+      const result = await connection.request<{ turnId?: string }>('turn/steer', { threadId, expectedTurnId, input }, 4400);
+      if (result?.turnId !== expectedTurnId) throw new Error('Codex did not confirm the expected turn');
+      return { state: 'steered' } as const;
+    }
     if (message.model && message.model !== thread.model) {
       const models = await readModels(connection, thread.modelProvider);
       if (!models.some(model => model.id === message.model)) return { state: 'rejected', detail: '该模型已不在当前 Codex 提供方的可用列表中。' } as const;
@@ -263,6 +291,9 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
     return { state: 'queued', queueId: queuedId } as const;
   } catch (error) {
     if (queued) return resumeWarning();
+    if (message.mode === 'steer') return error instanceof CodexRpcError || !attempted
+      ? { state: 'rejected', detail: 'Codex 当前无法接受本轮引导，草稿已保留。' } as const
+      : { state: 'unconfirmed', detail: '未收到引导回执，请先查看原会话。' } as const;
     if (error instanceof CodexRpcError || !attempted) return {
       state: 'rejected',
       detail: message.model ? 'Codex 未接受本次模型或消息设置。' : '本机 Codex 未接受这条消息。',

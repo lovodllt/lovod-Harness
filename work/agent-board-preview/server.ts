@@ -33,7 +33,12 @@ const initial = new Promise<void>(done => { ready = done; });
 let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 collector.on('message', ({ kind, body, serial, status }) => {
-  if (kind === 'snapshot') { snapshot = body; snapshotJson = JSON.stringify(body); ready(); }
+  if (kind === 'snapshot') {
+    snapshot = body;
+    snapshotJson = JSON.stringify(body);
+    ready();
+    void messages.dispatchReady(body.tasks).catch(() => console.error('Could not process the Antigravity message queue'));
+  }
   if (kind === 'unavailable') ready();
   if (kind === 'detail') pending.get(serial)?.({ status, body });
 });

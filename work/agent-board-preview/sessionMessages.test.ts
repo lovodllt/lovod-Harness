@@ -6,13 +6,15 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { parseAntigravity } from './activities.ts';
-import { createSessionMessages, type MessageMode } from './sessionMessages.ts';
+import { createSessionMessages, type MessageAction } from './sessionMessages.ts';
+import { sendNativeCodexMessage } from './codexControls.ts';
+import type { CodexConnection } from './codexRpc.ts';
 import { messageDigest } from './traceFields.ts';
 
 test('intervention queues an active thread once and updates only from matching turn evidence', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'board-intervention-'));
   const path = join(dir, 'messages.sqlite');
-  const calls: [string, string, MessageMode][] = [];
+  const calls: [string, string, MessageAction][] = [];
   const send: Parameters<typeof createSessionMessages>[1] = async (id, text, mode) => {
     calls.push([id, text, mode]);
     return { state: 'queued' };
@@ -127,6 +129,103 @@ test('an uploaded document reaches the conversation device and preserves its rec
     await assert.rejects(messages.submit(task, { ...body, requestId: randomUUID(), files: [{ name: '../资料.pdf', data: 'YQ==' }] }), { status: 400 });
   } finally {
     messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Codex sends steering only to the expected active turn', async () => {
+  const methods: { method: string; params: unknown }[] = [];
+  let turn = 'active-turn';
+  const connection = {
+    async request(method: string, params: unknown) {
+      methods.push({ method, params });
+      if (method === 'thread/read') return { thread: { id: 'thread', status: { type: 'active' } } };
+      if (method === 'thread/turns/list') return { data: [{ id: turn, status: 'inProgress' }] };
+      if (method === 'turn/steer') return { turnId: turn };
+      throw new Error('Unexpected method ' + method);
+    },
+    close() {},
+  } as CodexConnection;
+  const message = {
+    mode: 'steer', text: '先把输入验证保留', images: [], requestId: randomUUID(), expectedTurnId: turn, mayResume: false,
+  } as const;
+  const request = { ...message, images: [] as string[] };
+  assert.equal((await sendNativeCodexMessage('thread', request, async () => connection)).state, 'steered');
+  assert.deepEqual(methods.map(item => item.method), ['thread/read', 'thread/turns/list', 'turn/steer']);
+  assert.deepEqual(methods.at(-1)?.params, {
+    threadId: 'thread', expectedTurnId: 'active-turn', input: [{ type: 'text', text: message.text, text_elements: [] }],
+  });
+  turn = 'next-turn';
+  assert.equal((await sendNativeCodexMessage('thread', request, async () => connection)).state, 'rejected');
+  assert.equal(methods.filter(item => item.method === 'turn/steer').length, 1);
+});
+
+test('steering keeps its action and expected turn through the send receipt', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-steering-'));
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  let calls = 0;
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async (_id, _text, mode, _request, _images, options) => {
+    calls++;
+    assert.equal(mode, 'steer');
+    assert.equal(options.expectedTurnId, 'in-progress');
+    return { state: 'steered' };
+  }, async () => false);
+  const body = { requestId: randomUUID(), mode: 'steer', text: '先处理边界情况', expectedTurnId: 'in-progress' };
+  try {
+    assert.equal((await messages.submit(task, body)).state, 'steered');
+    assert.equal((await messages.submit(task, body)).state, 'steered');
+    await assert.rejects(messages.submit(task, { ...body, expectedTurnId: 'next' }), { status: 409 });
+    assert.equal(calls, 1);
+  } finally {
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity queue survives reopening and sends in order only after the active turn', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-queue-'));
+  const path = join(dir, 'messages.sqlite');
+  const task = { id: 'antigravity-cli:' + randomUUID(), tool: 'gemini', surface: 'Antigravity CLI', status: 'working' } as const;
+  const sent: string[] = [];
+  let finish: (() => void) | undefined;
+  const agy = {
+    available: async () => true,
+    workspace: async () => dir,
+    start(_id: string, _cwd: string, text: string) {
+      sent.push(text);
+      return {
+        started: Promise.resolve({ state: 'processing' } as const),
+        done: new Promise<{ state: 'completed' }>(resolve => { finish = () => resolve({ state: 'completed' }); }),
+      };
+    },
+  };
+  const writable = { ...task, status: 'idle' } as const;
+  const first = { requestId: randomUUID(), mode: 'queue', text: '第一条' };
+  const second = { requestId: randomUUID(), mode: 'queue', text: '第二条' };
+  const messages = createSessionMessages(path, undefined, undefined, agy);
+  const reopened = createSessionMessages(path, undefined, undefined, agy);
+  try {
+    assert.equal((await messages.list(task)).mode, 'queue');
+    assert.equal((await messages.submit(task, first)).state, 'queued');
+    assert.equal((await messages.submit(task, second)).state, 'queued');
+    await messages.dispatchReady([task]);
+    assert.deepEqual(sent, []);
+    messages.close();
+
+    await Promise.all([reopened.dispatchReady([writable]), reopened.dispatchReady([writable])]);
+    assert.deepEqual(sent, ['第一条']);
+    await reopened.dispatchReady([writable]);
+    assert.deepEqual(sent, ['第一条']);
+    finish?.();
+    await new Promise(resolve => setImmediate(resolve));
+    await reopened.dispatchReady([writable]);
+    assert.deepEqual(sent, ['第一条', '第二条']);
+    finish?.();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok((await reopened.list(writable)).messages.every(message => message.state === 'completed'));
+  } finally {
+    messages.close();
+    reopened.close();
     await rm(dir, { recursive: true, force: true });
   }
 });

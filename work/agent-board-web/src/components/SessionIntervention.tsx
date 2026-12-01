@@ -4,14 +4,14 @@ import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessi
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
-import type { ConversationEntry, SessionMessage, Task } from "../types";
+import type { ConversationEntry, MessageAction, SessionMessage, Task } from "../types";
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
 import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
 const receiptLabels: Record<SessionMessage["state"], string> = {
-  sending: "发送中", queued: "已排队", steered: "已插队", processing: "处理中", completed: "已完成",
+  sending: "发送中", queued: "已排队", steered: "已引导本轮", processing: "处理中", completed: "已完成",
   interrupted: "执行中止", rejected: "发送失败", unconfirmed: "待确认", deleted: "已删除",
 };
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -181,7 +181,8 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
     if (receipt.conversationMessageId && conversationIds.has(receipt.conversationMessageId)) {
       attached.set(receipt.conversationMessageId, receipt);
     } else if (receipt.state === "queued" || receipt.state === "steered"
-      || receipt.state === "sending" || receipt.state === "unconfirmed" || (antigravityCli && receipt.state === "processing")) {
+      || receipt.state === "sending" || receipt.state === "unconfirmed"
+      || (antigravityCli && ["processing", "rejected", "interrupted"].includes(receipt.state))) {
       waiting.push(receipt);
     }
   }
@@ -197,6 +198,9 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const prompt = controls?.prompts[0];
   const waitingForQuestion = !!prompt || !!controls?.waitingOnQuestion || task.waiting?.reason === "question";
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
+  const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);
+  const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
+  const primaryAction = pending.current?.mode ?? (steerTurnId ? "steer" : mode);
   const pickedModel = model === controls?.model ? "" : model;
   const pendingModel = controls?.modelOnSend ? pickedModel : "";
   const canAttachImages = history.data?.canAttachImages ?? false;
@@ -207,16 +211,18 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const textTooLong = outgoingText.length > MAX_DRAFT_LENGTH;
   const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
   const filesUnavailable = outgoingFiles.length > 0 && !canAttachFiles;
-  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送" : "发送";
+  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送"
+    : primaryAction === "steer" ? "引导本轮" : primaryAction === "queue" ? "排队发送" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
-    ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined);
-  const composerPlaceholder = mode ? "给当前会话发消息…" : history.data?.reason ?? "正在读取会话…";
-  const canSubmit = !!mode && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
+    ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined)
+    ?? (!mode && !steerTurnId && canDraft ? history.data?.reason : undefined);
+  const composerPlaceholder = mode || steerTurnId ? "给当前会话发消息…" : canDraft ? "先写草稿…" : history.data?.reason ?? "正在读取会话…";
+  const canSubmit = !history.error && !!primaryAction && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable
-    && (!pendingModel || !!controls?.canChangeModel);
+    && (!pendingModel || !!controls?.canChangeModel || primaryAction === "steer");
   const canDictate = !!mode && !!voiceInput?.enabled && voiceInput.available;
 
   useEffect(() => {
@@ -376,11 +382,17 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!mode || !canSubmit || sending.current) return;
+    if (primaryAction) await sendDraft(primaryAction);
+  }
+
+  async function sendDraft(action: MessageAction) {
+    if (!canSubmit || sending.current) return;
+    if (action === "steer" ? !steerTurnId && pending.current?.mode !== "steer" : !mode) return;
     const body = pending.current ?? {
-      requestId: crypto.randomUUID(), text: outgoingText, mode, images: outgoingImages,
+      requestId: crypto.randomUUID(), text: outgoingText, mode: action, images: outgoingImages,
       files: outgoingFiles.length ? outgoingFiles : undefined,
-      model: pendingModel || undefined,
+      model: action === "steer" ? undefined : pendingModel || undefined,
+      expectedTurnId: action === "steer" ? steerTurnId : undefined,
     };
     const files = attachments.flatMap(file => file.kind === "image" ? [] : [{ name: file.name, text: file.kind === "text" ? file.text : undefined }]);
     const optimistic: SessionMessage = { id: body.requestId, text: draft.trim(), images: body.images, files, at: Date.now(), state: "sending" };
@@ -504,7 +516,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
                     </li>)}
                   </ul>}
                   <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
-                    disabled={!mode} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
+                    disabled={!canDraft} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
                     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
                     onPaste={event => {
                       const files = Array.from(event.clipboardData.files);
@@ -543,8 +555,11 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
                       </select>
                       <ChevronDown size={12} aria-hidden="true" />
                     </label>}
-                    <button type="submit" className="chat-send chat-send-icon" disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
-                      <ArrowUp size={17} aria-hidden="true" />
+                    {steerTurnId && mode && !pending.current && <button type="button" className="chat-queue-action"
+                      disabled={!canSubmit || (!!pendingModel && !controls?.canChangeModel)} onClick={() => void sendDraft("queue")}>排队</button>}
+                    <button type="submit" className={primaryAction === "queue" || primaryAction === "steer" ? "chat-send chat-send-label" : "chat-send chat-send-icon"}
+                      disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
+                      {primaryAction === "steer" || primaryAction === "queue" ? submitLabel : <ArrowUp size={17} aria-hidden="true" />}
                     </button>
                   </div>
                 </div>
