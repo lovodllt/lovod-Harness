@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as zlib from 'node:zlib';
 import { decodeDshTail } from './logs.ts';
 import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
-import { visibleSession } from './sessionVisibility.ts';
+import { sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
 import { newStats, type Activity, type Task } from './types.ts';
 
 const zstd = zlib as unknown as { zstdCompressSync(data: Buffer, options: object): Buffer; constants: { ZSTD_c_checksumFlag: number } };
@@ -130,4 +130,16 @@ test('old records in every inactive state expire without hiding active work', ()
   }
   assert.equal(visibleSession('working', 1, now + 1), true);
   assert.equal(visibleSession('needs-you', 1, now + 1), true);
+});
+
+test('recent active sessions can establish tool presence when the adapter does not report alive', () => {
+  const now = 18000001;
+  const recent = { status: 'working' as const, lastWriteAt: now - 10000, statusSince: null, startedAt: null };
+  assert.equal(sessionShowsToolInUse(recent, now), true);
+  assert.equal(sessionShowsToolInUse({ ...recent, status: 'needs-you', lastWriteAt: undefined, statusSince: now - 10000 }, now), true);
+  assert.equal(sessionShowsToolInUse({ ...recent, status: 'idle' }, now), false);
+  assert.equal(sessionShowsToolInUse({ ...recent, lastWriteAt: undefined }, now), false);
+  assert.equal(sessionShowsToolInUse({ ...recent, alive: false }, now), false);
+  assert.equal(sessionShowsToolInUse({ ...recent, lastWriteAt: 1 }, now + 1), false);
+  assert.equal(sessionShowsToolInUse({ ...recent, status: 'idle', alive: true }, now), true);
 });

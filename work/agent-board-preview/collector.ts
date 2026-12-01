@@ -15,7 +15,7 @@ import { rulesHeadline } from './activities.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
-import { visibleSession } from './sessionVisibility.ts';
+import { sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
 import { rulesStage } from './taskStage.ts';
 import { display } from './traceFields.ts';
@@ -67,7 +67,10 @@ async function refresh() {
     const discovered = await logs.supplement(upstream);
     const now = Date.now();
     const detected = new Set(installed.keys());
-    for (const session of upstream) if (session.alive === true && provider[session.source]) detected.add(provider[session.source]);
+    for (const session of upstream) {
+      const tool = provider[session.source];
+      if (tool && sessionShowsToolInUse(session, now)) detected.add(tool);
+    }
     const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, updated(session), now))
       .sort((left, right) => updated(right) - updated(left));
     const detailIds = new Set(all.slice(0, 15).map(session => session.id));

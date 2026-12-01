@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, delimiter, isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join, posix, win32 } from "node:path";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -10,7 +10,7 @@ const toolFamilies = [
   { id: "codex", commands: ["codex"], processes: ["codex", "codex desktop"], launchers: ["codex", "com.openai.codex"] },
   { id: "gemini", commands: ["gemini", "agy", "antigravity"], processes: ["gemini", "agy", "antigravity"], launchers: ["antigravity", "gemini"] },
   { id: "claude", commands: ["claude"], processes: ["claude", "claude desktop"], launchers: ["claude", "claude-desktop", "com.anthropic.claude"] },
-  { id: "dsh", commands: ["dsh"], processes: ["dsh", "deepseek harness", "@deepseek-aidsh", "@deepseek-aidsh-desktop"], launchers: ["dsh-desktop", "deepseek-harness", "com.deepseek.harness"] },
+  { id: "dsh", commands: ["dsh"], processes: ["dsh", "dsh next", "deepseek harness", "@deepseek-aidsh", "@deepseek-aidsh-desktop"], launchers: ["dsh-desktop", "deepseek-harness", "com.deepseek.harness"] },
 ];
 const cacheLifetime = 12_000;
 let cached: { checkedAt: number; tools: Map<string, readonly string[]> } | undefined;
@@ -24,15 +24,25 @@ async function executable(path: string): Promise<boolean> {
   }
 }
 
+function windowsEnv(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  // The Windows main thread looks up env keys case-insensitively, but Workers don't.
+  return env[name] || Object.entries(env).find(([key, value]) => value && key.toUpperCase() === name)?.[1];
+}
+
+export function commandPaths(command: string, env = process.env, platform = process.platform): string[] {
+  const windows = platform === "win32";
+  const path = windows ? win32 : posix;
+  if (path.isAbsolute(command)) return [command];
+  if (!/^[a-z0-9_.+-]+$/i.test(command)) return [];
+  const searchPath = windows ? windowsEnv(env, "PATH") : env.PATH;
+  const directories = (searchPath ?? "").split(path.delimiter)
+    .map(dir => windows ? dir.trim().replace(/^"(.*)"$/, "$1") : dir);
+  const suffixes = windows ? [".exe", ".cmd", ".bat"] : [""];
+  return directories.filter(Boolean).flatMap(dir => suffixes.map(suffix => path.join(dir, command + suffix)));
+}
+
 async function available(command: string): Promise<boolean> {
-  if (isAbsolute(command)) return executable(command);
-  if (!/^[a-z0-9_.+-]+$/i.test(command)) return false;
-  const suffixes = process.platform === "win32" ? [".exe", ".cmd", ".bat"] : [""];
-  for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
-    for (const suffix of suffixes) {
-      if (await executable(join(dir, command + suffix))) return true;
-    }
-  }
+  for (const path of commandPaths(command)) if (await executable(path)) return true;
   return false;
 }
 
@@ -60,9 +70,26 @@ async function desktopInstalled(names: string[]): Promise<boolean> {
   return false;
 }
 
+export function windowsProcessNames(csv: string): Set<string> {
+  const names = new Set<string>();
+  for (const line of csv.split(/\r?\n/)) {
+    const image = /^\s*"([^"]+)",/.exec(line)?.[1];
+    if (image) names.add(win32.basename(image).toLowerCase().replace(/\.exe$/, ""));
+  }
+  return names;
+}
+
 async function localProcessNames(): Promise<Set<string>> {
-  if (!process.getuid) return new Set();
   try {
+    if (process.platform === "win32") {
+      const root = windowsEnv(process.env, "SYSTEMROOT") ?? windowsEnv(process.env, "WINDIR");
+      if (!root || !win32.isAbsolute(root)) return new Set();
+      const { stdout } = await run(win32.join(root, "System32", "tasklist.exe"), ["/FO", "CSV", "/NH"], {
+        timeout: 2500, maxBuffer: 512 * 1024, windowsHide: true,
+      });
+      return windowsProcessNames(stdout);
+    }
+    if (!process.getuid) return new Set();
     const { stdout } = await run("ps", ["-u", String(process.getuid()), "-o", "comm="], {
       timeout: 1200, maxBuffer: 512 * 1024,
     });
@@ -78,13 +105,16 @@ export async function detectedTools(): Promise<Map<string, readonly string[]>> {
   const checks = await Promise.all(toolFamilies.map(async ({ id, commands, processes, launchers }) => {
     const commandChecks = await Promise.all(commands.map(available));
     const surfaces = new Set<string>();
-    for (const [index, command] of commands.entries()) if (commandChecks[index] || names.has(command)) {
+    // Codex.exe and Claude.exe can be desktop or CLI processes on Windows.
+    const ambiguousProcess = process.platform === "win32" && (id === "codex" || id === "claude");
+    for (const [index, command] of commands.entries()) if (commandChecks[index] || (!ambiguousProcess && names.has(command))) {
       surfaces.add(id === 'gemini' ? command === 'agy' ? 'Antigravity CLI' : command === 'gemini' ? 'Gemini CLI' : 'Antigravity 桌面端' : 'CLI');
     }
     if (processes.some(name => !commands.includes(name) && names.has(name)) || await desktopInstalled(launchers)) surfaces.add(id === 'gemini' ? 'Antigravity 桌面端' : '桌面端');
-    return [id, [...surfaces]] as const;
+    const present = surfaces.size > 0 || processes.some(name => names.has(name));
+    return { id, surfaces: [...surfaces], present };
   }));
-  const tools = new Map(checks.filter(([, surfaces]) => surfaces.length > 0));
+  const tools = new Map(checks.filter(({ present }) => present).map(({ id, surfaces }) => [id, surfaces]));
   cached = { checkedAt: Date.now(), tools };
   return tools;
 }
