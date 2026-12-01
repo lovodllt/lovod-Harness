@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
-import type { CodexQuestionAnswer, ConversationEntry, MessageMode, QueuedMessage, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
+import type { CodexQuestionAnswer, ConversationEntry, MessageMode, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
 const POLL_MS = 3000;
@@ -122,7 +122,7 @@ export function readEarlierMessages(id: string, before: string, limit: number, s
 
 export class MessageRequestError extends Error {}
 
-async function postSessionAction<T>(id: string, body: unknown, reportServerError = false) {
+async function postSessionAction<T>(id: string, body: unknown) {
   const response = await boardFetch(messagesUrl(id), {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Agent-Lookout-Action": "board-session-message" },
@@ -131,14 +131,14 @@ async function postSessionAction<T>(id: string, body: unknown, reportServerError
   });
   const payload = await response.json();
   if (!response.ok) {
-    if (response.status >= 500 && !reportServerError) throw new Error("未收到发送回执。");
+    if (response.status >= 500) throw new Error("未收到发送回执。");
     throw new MessageRequestError(payload.error ?? "无法发送指令。");
   }
   return payload as T;
 }
 
 export const sendSessionMessage = (id: string, body: {
-  requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string; turnId?: string;
+  requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string;
 }) => postSessionAction<SessionMessage>(id, body);
 
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
@@ -146,12 +146,6 @@ export const answerSessionQuestion = (id: string, questionId: string, answers: R
 
 export const selectSessionModel = (id: string, model: string) =>
   postSessionAction<{ model: string }>(id, { type: "model", model });
-
-export const editQueuedMessage = (id: string, message: QueuedMessage, text: string) =>
-  postSessionAction<{ message: QueuedMessage }>(id, { type: "queue-edit", queueId: message.id, revision: message.revision, text }, true);
-
-export const deleteQueuedMessage = (id: string, message: QueuedMessage) =>
-  postSessionAction<{ deleted: true }>(id, { type: "queue-delete", queueId: message.id, revision: message.revision }, true);
 
 export const readSyncInfo = (signal?: AbortSignal) =>
   getJson<{ devices: SyncDevice[]; url: string; bundle?: string }>("/api/sync/devices", signal);

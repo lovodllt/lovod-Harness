@@ -7,7 +7,6 @@ import type { ConversationEntry, MessageMode, SessionMessage, Task } from "../ty
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
 import { SessionQuestion } from "./SessionQuestion";
-import { QueuedMessages } from "./QueuedMessages";
 import { draftMessage, MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, MAX_IMAGE_BYTES, readDraftAttachment, TEXT_FILES, type DraftAttachment } from "./chatDraft";
 
 const receiptLabels: Record<SessionMessage["state"], string> = {
@@ -17,7 +16,7 @@ const receiptLabels: Record<SessionMessage["state"], string> = {
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const ChatMarkdown = lazy(() => import("./ChatMarkdown"));
 const LOCAL_RECEIPTS = 20;
-type OutgoingRequest = { requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string; turnId?: string };
+type OutgoingRequest = { requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string };
 const ChatText = memo(function ChatText({ text, role }: Pick<ConversationEntry, "text" | "role">) {
   if (!text) return null;
   return <Suspense fallback={<div className="chat-text chat-plain">{text}</div>}>
@@ -138,7 +137,6 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
   const [draft, setDraft] = useState("");
   const [model, setModel] = useState("");
   const [changingModel, setChangingModel] = useState(false);
-  const [steerTurn, setSteerTurn] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [received, setReceived] = useState<SessionMessage[]>([]);
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
@@ -175,7 +173,7 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
   for (const receipt of receipts) {
     if (receipt.conversationMessageId && conversationIds.has(receipt.conversationMessageId)) {
       attached.set(receipt.conversationMessageId, receipt);
-    } else if ((receipt.state === "queued" && history.data?.queue === undefined) || receipt.state === "steered"
+    } else if (receipt.state === "queued" || receipt.state === "steered"
       || receipt.state === "sending" || receipt.state === "unconfirmed" || (antigravityCli && receipt.state === "processing")) {
       waiting.push(receipt);
     }
@@ -190,28 +188,24 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
   const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
   const controls = history.data?.controls;
   const prompt = controls?.prompts[0];
-  const activeTurn = controls?.activeTurnId;
-  const baseMode = canConnect && !history.error ? history.data?.mode : undefined;
-  const mode = steerTurn ? "steer" : baseMode;
-  const pickedModel = model === controls?.model ? "" : model;
-  const pendingModel = mode !== "steer" && controls?.modelOnSend ? pickedModel : "";
   const waitingForQuestion = !!prompt || !!controls?.waitingOnQuestion || task.waiting?.reason === "question";
+  const mode = canConnect && !history.error ? history.data?.mode : undefined;
+  const pickedModel = model === controls?.model ? "" : model;
+  const pendingModel = controls?.modelOnSend ? pickedModel : "";
   const canAttachImages = history.data?.canAttachImages ?? false;
   const outgoingText = draftMessage(draft, attachments);
   const outgoingImages = attachments.flatMap(file => file.kind === "image" ? [file.dataUrl] : []);
   const textTooLong = outgoingText.length > MAX_DRAFT_LENGTH;
-  const staleSteerTarget = !!steerTurn && steerTurn !== activeTurn;
   const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
-  const submitLabel = pending.current ? "重试发送" : mode === "steer" ? "直接插队" : mode === "queue" ? "排队发送" : task.status === "finished" ? "继续此会话并发送" : "发送";
+  const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
-    ?? (staleSteerTarget ? "原轮次已结束或连接已中断，请重新选择发送方式。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
     ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined);
-  const composerPlaceholder = baseMode ? "给当前会话发消息…" : history.data?.reason ?? "正在读取会话…";
-  const canSubmit = !!baseMode && !!mode && (!!outgoingText || outgoingImages.length > 0)
+  const composerPlaceholder = mode ? "给当前会话发消息…" : history.data?.reason ?? "正在读取会话…";
+  const canSubmit = !!mode && (!!outgoingText || outgoingImages.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable
-    && (!pendingModel || !!controls?.canChangeModel) && !staleSteerTarget && (!steerTurn || !waitingForQuestion);
+    && (!pendingModel || !!controls?.canChangeModel);
 
   function scrollToLatest() {
     const list = scroller.current;
@@ -339,7 +333,7 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
     if (!mode || !canSubmit || sending.current) return;
     const body = pending.current ?? {
       requestId: crypto.randomUUID(), text: outgoingText, mode, images: outgoingImages,
-      model: pendingModel || undefined, turnId: steerTurn,
+      model: pendingModel || undefined,
     };
     const files = attachments.flatMap(file => file.kind === "text" ? [{ name: file.name, text: file.text }] : []);
     const optimistic: SessionMessage = { id: body.requestId, text: draft.trim(), images: body.images, files, at: Date.now(), state: "sending" };
@@ -436,7 +430,6 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
             </div>
             <div className="chat-footer">
             {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} />}
-            {canConnect && history.data?.queue && <QueuedMessages taskId={task.id} items={history.data.queue} />}
             {canConnect ? (
               <form onSubmit={submit} className="chat-composer" onDragOver={event => {
                 if (event.dataTransfer.types.includes("Files")) event.preventDefault();
@@ -459,7 +452,7 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
                     </li>)}
                   </ul>}
                   <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
-                    disabled={!baseMode} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
+                    disabled={!mode} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
                     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
                     onPaste={event => {
                       const files = Array.from(event.clipboardData.files);
@@ -483,7 +476,7 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
                         event.currentTarget.value = "";
                       }} />
                     <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
-                      disabled={!baseMode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
+                      disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
                     {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在原客户端切换模型"}>
                       <select aria-label="模型" value={pickedModel} disabled={!controls.canChangeModel || busy || changingModel}
                         onChange={event => void changeModel(event.target.value)}>
@@ -492,20 +485,8 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
                       </select>
                       <ChevronDown size={12} aria-hidden="true" />
                     </label>}
-                    {(baseMode === "queue" || activeTurn || steerTurn) && <label className="chat-control"
-                      title={controls?.externalOwner ? "插队需要连接正在执行此会话的实例" : "选择排队或加入当前轮次"}>
-                      <select aria-label="发送方式" value={steerTurn ? "steer" : "normal"} disabled={busy} onChange={event => {
-                        pending.current = undefined;
-                        setSteerTurn(event.target.value === "steer" ? activeTurn : undefined);
-                        setError("");
-                      }}>
-                        <option value="normal">{baseMode === "queue" ? "排队" : "正常发送"}</option>
-                        <option value="steer" disabled={!activeTurn || waitingForQuestion}>直接插队</option>
-                      </select>
-                      <ChevronDown size={12} aria-hidden="true" />
-                    </label>}
-                    <button type="submit" className="chat-send" disabled={!canSubmit} aria-label={readingFiles ? "读取附件中" : submitLabel}>
-                      <span>{readingFiles ? "读取附件…" : busy ? "发送中…" : foundPending ? "已找到发送记录" : submitLabel}</span><ArrowUp size={17} />
+                    <button type="submit" className="chat-send chat-send-icon" disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
+                      <ArrowUp size={17} aria-hidden="true" />
                     </button>
                   </div>
                 </div>

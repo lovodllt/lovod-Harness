@@ -1,5 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { splitChatAttachments } from './chatAttachments.ts';
+import { randomUUID } from 'node:crypto';
 import { CodexRpcError, connectCodex, type CodexConnection, type CodexEvent, type RpcId } from './codexRpc.ts';
 import { display, messageDigest } from './traceFields.ts';
 import type { Task } from './types.ts';
@@ -26,9 +25,8 @@ export class CodexControlError extends Error {
   constructor(message: string, readonly status = 409) { super(message); }
 }
 
-type QueueInput = { type: string; text?: string; text_elements?: unknown[]; url?: string };
+type QueueInput = { type: string; text?: string; url?: string };
 export type NativeQueuedMessage = { id: string; clientUserMessageId: string; input: QueueInput[] };
-export type QueueAction = { type: 'queue-edit' | 'queue-delete'; queueId?: unknown; revision?: unknown; text?: unknown };
 const queueUuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 
 async function readQueue(connection: CodexConnection, threadId: string) {
@@ -44,26 +42,10 @@ async function readQueue(connection: CodexConnection, threadId: string) {
   return items;
 }
 
-function queueParts(item: NativeQueuedMessage) {
-  const inputs = item.input.filter(input => input.type === 'text');
-  const text = inputs.map(input => input.text ?? '').join('\n');
-  const images = item.input.filter(input => input.type === 'image' || input.type === 'localImage');
-  return { inputs, images, ...splitChatAttachments(text), fullText: text };
-}
-
-const revisionOf = (item: NativeQueuedMessage) => createHash('sha256').update(JSON.stringify(item)).digest('hex');
-const editable = (item: NativeQueuedMessage) => {
-  const parts = queueParts(item);
-  return parts.inputs.length <= 1 && parts.inputs.every(input => !input.text_elements?.length);
-};
-
-export function describeQueuedMessage(item: NativeQueuedMessage) {
-  const { text, fullText, images, files } = queueParts(item);
-  return {
-    id: item.id, text, files: files.map(file => file.name), images: images.length, editable: editable(item),
-    revision: revisionOf(item),
-    digest: messageDigest(fullText, images.flatMap(image => typeof image.url === 'string' ? [image.url] : [])),
-  };
+export function queuedMessageDigest(item: NativeQueuedMessage) {
+  const text = item.input.filter(part => part.type === 'text').map(part => part.text ?? '').join('\n');
+  const images = item.input.filter(part => part.type === 'image' || part.type === 'localImage');
+  return messageDigest(text, images.flatMap(part => typeof part.url === 'string' ? [part.url] : []));
 }
 
 export async function codexQueue(task: ControlTask) {
@@ -71,49 +53,6 @@ export async function codexQueue(task: ControlTask) {
   if (!id) return;
   try { return await readQueue(await acquire(id).connection, id); }
   catch { return; }
-}
-
-export async function mutateCodexQueue(task: ControlTask, action: QueueAction) {
-  const threadId = toThread(task);
-  if (!threadId || typeof action.queueId !== 'string' || !queueUuid.test(action.queueId)
-    || typeof action.revision !== 'string' || !/^[\da-f]{64}$/.test(action.revision)) {
-    throw new CodexControlError('无法识别这条排队消息。', 400);
-  }
-  const queuedSubmissionId = action.queueId;
-  try {
-    const connection = await acquire(threadId).connection;
-    const item = (await readQueue(connection, threadId)).find(message => message.id === queuedSubmissionId);
-    if (!item) throw new CodexControlError('这条消息已离开队列，可能已开始执行。');
-    if (revisionOf(item) !== action.revision) throw new CodexControlError('消息已被修改，请刷新后再操作。');
-    if (action.type === 'queue-delete') {
-      const result = await connection.request<{ deleted: boolean }>('thread/queue/delete', { threadId, queuedSubmissionId });
-      if (!result?.deleted) throw new CodexControlError('这条消息已离开队列，可能已开始执行。');
-      return { previous: item, updated: undefined };
-    }
-    if (!editable(item)) throw new CodexControlError('这条消息包含结构化文字引用，请在原客户端编辑。');
-    if (typeof action.text !== 'string' || action.text.includes('\0') || action.text.length > 8000) {
-      throw new CodexControlError('消息文本最多 8000 个字符。', 400);
-    }
-    const { text, fullText, files } = queueParts(item);
-    const addition = action.text.replace(/\r\n?/g, '\n').trim();
-    const attachedText = files.length ? fullText.slice(text.length).trimStart() : '';
-    const body = [addition, attachedText].filter(Boolean).join('\n\n');
-    if ((!body && item.input.every(part => part.type === 'text')) || body.length > 8000) {
-      throw new CodexControlError('消息和文本附件合计需在 8000 个字符以内，消息不能为空。', 400);
-    }
-    const originalText = item.input.find(part => part.type === 'text');
-    const input = originalText
-      ? item.input.flatMap(part => part !== originalText ? [part] : body ? [{ ...part, text: body }] : [])
-      : body ? [{ type: 'text', text: body, text_elements: [] }, ...item.input] : item.input;
-    if (body === fullText) return { previous: item, updated: item };
-    const result = await connection.request<{ queuedSubmission: NativeQueuedMessage }>('thread/queue/update', { threadId, queuedSubmissionId, input });
-    if (result?.queuedSubmission?.id !== queuedSubmissionId) throw new CodexControlError('Codex 暂未确认保存。');
-    return { previous: item, updated: result.queuedSubmission };
-  } catch (error) {
-    if (error instanceof CodexControlError) throw error;
-    if (error instanceof CodexRpcError) throw new CodexControlError('Codex 拒绝了操作，消息可能已离开队列。');
-    throw new CodexControlError('暂时无法连接 Codex 队列，请稍后重试。', 502);
-  }
 }
 
 async function readThread(connection: CodexConnection, threadId: string) {
@@ -208,15 +147,10 @@ export async function codexControls(task: ControlTask) {
     const thread = await readThread(connection, id);
     const status = thread.status?.type;
     const direct = thread.canAcceptDirectInput === true;
-    let activeTurnId: string | undefined;
-    if (status === 'active' && (direct || thread.status?.activeFlags?.includes('waitingOnUserInput'))) {
+    const waitingOnQuestion = thread.status?.activeFlags?.includes('waitingOnUserInput') ?? false;
+    if (status === 'active' && (direct || waitingOnQuestion)) {
       watch.subscribed ??= connection.request('thread/resume', { threadId: id, excludeTurns: true }).catch(() => { watch.subscribed = undefined; });
-      const [latest] = await Promise.all([
-        connection.request<{ data: { id: string; status: string }[] }>('thread/turns/list', { threadId: id, limit: 1 }).catch(() => undefined),
-        watch.subscribed,
-      ]);
-      const turn = latest?.data?.[0];
-      if (direct && turn?.status === 'inProgress') activeTurnId = turn.id;
+      await watch.subscribed;
     }
     const models = await readModels(connection, thread.modelProvider).catch(() => []);
     return {
@@ -224,9 +158,7 @@ export async function codexControls(task: ControlTask) {
       models,
       canChangeModel: models.length > 0 && (status === 'active' || status === 'idle' || (status === 'notLoaded' && canResume(task))),
       modelOnSend: status === 'notLoaded',
-      activeTurnId,
-      externalOwner: status === 'notLoaded' && !canResume(task),
-      waitingOnQuestion: thread.status?.activeFlags?.includes('waitingOnUserInput') ?? false,
+      waitingOnQuestion,
       prompts: [...watch.pending.values()].map(({ id: promptId, questions }) => ({
         id: promptId,
         questions: questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label, description }) => ({ label, description })) })),
@@ -294,7 +226,7 @@ export async function answerCodexQuestion(task: ControlTask, body: { questionId?
   }
 }
 
-type NativeMessage = { text: string; images: string[]; requestId: string; mode: 'queue' | 'resume' | 'steer'; turnId?: string; model?: string; mayResume: boolean };
+type NativeMessage = { text: string; images: string[]; requestId: string; mode: 'queue' | 'resume'; model?: string; mayResume: boolean };
 export async function sendNativeCodexMessage(threadId: string, message: NativeMessage) {
   let connection: CodexConnection | undefined;
   let attempted = false;
@@ -306,18 +238,6 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
     const thread = await readThread(connection, threadId);
     const status = thread.status?.type;
     const input = [{ type: 'text', text: message.text, text_elements: [] }, ...message.images.map(url => ({ type: 'image', url }))];
-    if (message.mode === 'steer') {
-      if (status !== 'active' || thread.canAcceptDirectInput !== true || !message.turnId
-        || thread.status?.activeFlags?.includes('waitingOnUserInput')) {
-        return { state: 'rejected', detail: '当前运行轮次不可插队，请刷新后选择发送方式。' } as const;
-      }
-      attempted = true;
-      const result = await connection.request<{ turnId: string }>('turn/steer', {
-        threadId, expectedTurnId: message.turnId, clientUserMessageId: message.requestId, input,
-      });
-      if (result?.turnId !== message.turnId) throw new Error('Codex did not confirm the running turn');
-      return { state: 'steered' } as const;
-    }
     if (message.model && message.model !== thread.model) {
       const models = await readModels(connection, thread.modelProvider);
       if (!models.some(model => model.id === message.model)) return { state: 'rejected', detail: '该模型已不在当前 Codex 提供方的可用列表中。' } as const;
@@ -345,8 +265,7 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
     if (queued) return resumeWarning();
     if (error instanceof CodexRpcError || !attempted) return {
       state: 'rejected',
-      detail: message.mode === 'steer' ? 'Codex 未接受本轮插队，请确认会话仍在运行。'
-        : message.model ? 'Codex 未接受本次模型或消息设置。' : '本机 Codex 未接受这条消息。',
+      detail: message.model ? 'Codex 未接受本次模型或消息设置。' : '本机 Codex 未接受这条消息。',
     } as const;
     return { state: 'unconfirmed', detail: '未收到 Codex 的发送回执，请先查看原会话。' } as const;
   } finally {

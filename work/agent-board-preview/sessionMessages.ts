@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { antigravityAvailable, antigravityConversation, antigravityWorkspace, startAntigravityMessage } from './antigravitySend.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
-import { CodexControlError, describeQueuedMessage, mutateCodexQueue, sendNativeCodexMessage, type NativeQueuedMessage, type QueueAction } from './codexControls.ts';
+import { queuedMessageDigest, sendNativeCodexMessage, type NativeQueuedMessage } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
 import { display, messageDigest } from './traceFields.ts';
@@ -20,16 +20,16 @@ const run = promisify(execFile);
 const maxMessageLength = 8000;
 const receiptLimit = 10;
 
-export type MessageMode = 'queue' | 'resume' | 'steer';
+export type MessageMode = 'queue' | 'resume';
 export type MessageOutcome = 'completed' | 'interrupted';
 export type MessageTurn = { turnId: string; outcome: MessageOutcome };
 export type MessageEvents = { inputs: MessageEvidence[]; turns: MessageTurn[] };
 type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status' | 'cwd'>;
-type SendResult = { state: 'queued' | 'steered' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string };
-type SendOptions = { turnId?: string; model?: string; mayResume: boolean };
+type SendResult = { state: 'queued' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string };
+type SendOptions = { model?: string; mayResume: boolean };
 type Stored = {
   id: string; task_id: string; digest: string; preview: string; mode: string;
-  state: SendResult['state'] | 'dispatching' | 'processing' | 'deleted' | MessageOutcome;
+  state: SendResult['state'] | 'steered' | 'dispatching' | 'processing' | 'deleted' | MessageOutcome;
   created_at: number; detail: string | null; turn_id: string | null; preview_meta: string | null;
   queue_id: string | null; queue_client_id: string | null; delivery_digest: string | null;
 };
@@ -39,17 +39,16 @@ export class SessionMessageError extends Error {
 }
 
 function readMessage(raw: unknown) {
-  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; model?: unknown; turnId?: unknown } | null;
+  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; model?: unknown } | null;
   const input = typeof body?.text === 'string' ? body.text.replace(/\r\n?/g, '\n').trim() : '';
   const id = body?.requestId;
   const mode = body?.mode;
-  if (typeof id !== 'string' || !requestIdPattern.test(id) || (mode !== 'queue' && mode !== 'resume' && mode !== 'steer')) {
+  if (typeof id !== 'string' || !requestIdPattern.test(id) || (mode !== 'queue' && mode !== 'resume')) {
     throw new SessionMessageError('发送请求格式不正确。', 400);
   }
-  const turnId = typeof body?.turnId === 'string' && requestIdPattern.test(body.turnId) ? body.turnId : undefined;
   const model = typeof body?.model === 'string' && /^[\w./:-]{1,120}$/.test(body.model) ? body.model : undefined;
-  if ((mode === 'steer' && (!turnId || model)) || (body?.model !== undefined && !model)) {
-    throw new SessionMessageError('模型或运行轮次设置不正确。', 400);
+  if (body?.model !== undefined && !model) {
+    throw new SessionMessageError('模型设置不正确。', 400);
   }
   const images: string[] = [];
   if (body?.images !== undefined) {
@@ -68,12 +67,13 @@ function readMessage(raw: unknown) {
     throw new SessionMessageError('指令和文本附件合计最多 8000 个字符。', 400);
   }
   const text = input || '请查看附上的图片。';
-  const intent = turnId || model ? JSON.stringify([mode, turnId, model]) : mode;
-  return { id: id.toLowerCase(), text, mode, images, turnId, model, intent, digest: messageDigest(text, images) };
+  // Keep the saved intent compatible with retries from existing clients.
+  const intent = model ? JSON.stringify([mode, null, model]) : mode;
+  return { id: id.toLowerCase(), text, mode, images, model, intent, digest: messageDigest(text, images) };
 }
 
 async function sendToCodex(thread: string, text: string, mode: MessageMode, requestId: string, images: string[], options: SendOptions): Promise<SendResult> {
-  if (images.length || mode === 'steer' || options.model) return sendNativeCodexMessage(thread, { text, mode, requestId, images, ...options });
+  if (images.length || options.model) return sendNativeCodexMessage(thread, { text, mode, requestId, images, ...options });
   const args = ['queue', '--thread', thread, '--message=' + text];
   if (mode === 'resume') args.push('--resume');
   try {
@@ -107,7 +107,6 @@ export function createSessionMessages(
   let agyCli: { expires: number; check: Promise<boolean> } | undefined;
   const sending = new Set<string>();
   const agyRunning = new Set<string>();
-  const queueMutations = new Set<string>();
 
   function database() {
     if (store) return store;
@@ -186,32 +185,31 @@ export function createSessionMessages(
     return database().prepare("SELECT * FROM messages WHERE task_id = ? AND state <> 'deleted' ORDER BY created_at DESC, rowid DESC LIMIT ?").all(taskId, limit) as Stored[];
   }
 
-  function syncedQueue(taskId: string, queue: NativeQueuedMessage[]) {
+  function linkQueuedReceipts(taskId: string, queue: NativeQueuedMessage[]) {
     const outstanding = database().prepare(`
       SELECT * FROM messages WHERE task_id = ? AND state IN ('queued', 'unconfirmed') AND turn_id IS NULL
     `).all(taskId) as Stored[];
-    const entries = queue.map(item => ({ item, description: describeQueuedMessage(item) }));
+    const entries = queue.map(item => ({ item, digest: queuedMessageDigest(item) }));
     const link = database().prepare(`
       UPDATE messages SET queue_id = ?, queue_client_id = ?, delivery_digest = ? WHERE id = ?
     `);
-    return entries.map(({ item, description: { digest, ...description } }) => {
+    for (const { item, digest } of entries) {
       let receipt = outstanding.find(row => row.queue_id === item.id || row.id === item.clientUserMessageId);
-      if (!receipt && entries.filter(entry => entry.description.digest === digest).length === 1) {
+      if (!receipt && entries.filter(entry => entry.digest === digest).length === 1) {
         const matches = outstanding.filter(row => !row.queue_id && row.digest === digest);
         if (matches.length === 1) receipt = matches[0];
       }
       if (receipt && (receipt.queue_id !== item.id || receipt.queue_client_id !== item.clientUserMessageId || receipt.delivery_digest !== digest)) {
         link.run(item.id, item.clientUserMessageId, digest, receipt.id);
       }
-      return description;
-    });
+    }
   }
 
   async function list(task: MessageTarget, evidence?: MessageEvents, nativeQueue?: NativeQueuedMessage[]) {
     const cap = await capability(task);
     const agyId = antigravityConversation(task);
     if (!agyId && (task.tool !== 'codex' || !taskIdPattern.test(task.id))) return { ...cap, messages: [] };
-    const queue = !agyId && nativeQueue ? syncedQueue(task.id, nativeQueue) : undefined;
+    if (!agyId && nativeQueue?.length) linkQueuedReceipts(task.id, nativeQueue);
     const recent = rows(task.id, receiptLimit);
     const canAttachImages = Boolean(!agyId && cap.mode && await localCodexAvailable());
     const activeStates = agyId
@@ -243,39 +241,9 @@ export function createSessionMessages(
         const turn = row.turn_id && evidence.turns.find(item => item.turnId === row.turn_id);
         if (turn && (!agyId || !agyRunning.has(task.id))) noteEnd.run(turn.outcome, row.id, turn.turnId);
       }
-      return { ...cap, canAttachImages, queue, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
+      return { ...cap, canAttachImages, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
     }
-    return { ...cap, canAttachImages, queue, messages: recent.map(row => includeConversationMessage(row, evidence)) };
-  }
-
-  async function mutateQueue(task: MessageTarget, action: QueueAction) {
-    const lock = task.id + '|' + (typeof action.queueId === 'string' ? action.queueId : '');
-    if (queueMutations.has(lock)) throw new CodexControlError('这条排队消息正在修改，请稍后重试。');
-    queueMutations.add(lock);
-    try {
-      const { previous, updated } = await mutateCodexQueue(task, action);
-      const db = database();
-      const id = previous.clientUserMessageId;
-      if (!updated) {
-        db.prepare(`
-          UPDATE messages SET state = 'deleted' WHERE task_id = ?
-          AND state IN ('queued', 'unconfirmed', 'dispatching') AND (queue_id = ? OR queue_client_id = ? OR id = ?)
-        `).run(task.id, previous.id, id, id);
-        return { deleted: true };
-      }
-      const { digest, ...description } = describeQueuedMessage(updated);
-      const meta = description.files.length || description.images
-        ? JSON.stringify({ files: description.files.map(name => ({ name })), imageCount: description.images })
-        : null;
-      db.prepare(`
-        UPDATE messages SET queue_id = ?, queue_client_id = ?, delivery_digest = ?, preview = ?, preview_meta = ?
-        WHERE task_id = ? AND (queue_id = ? OR queue_client_id = ? OR id = ?)
-      `).run(updated.id, updated.clientUserMessageId, digest, display(description.text, 300, true) ?? '', meta,
-        task.id, previous.id, id, id);
-      return { message: description };
-    } finally {
-      queueMutations.delete(lock);
-    }
+    return { ...cap, canAttachImages, messages: recent.map(row => includeConversationMessage(row, evidence)) };
   }
 
   async function submit(task: MessageTarget, raw: unknown) {
@@ -338,9 +306,8 @@ export function createSessionMessages(
           return view(find.get(body.id) as Stored);
         }
       }
-      const mode = body.mode === 'steer' ? 'steer' : cap.mode === 'queue' ? 'queue' : body.mode;
-      const result = await send(thread!, body.text, mode, body.id, body.images, {
-        turnId: body.turnId, model: body.model, mayResume: task.status === 'finished' || task.status === 'failed',
+      const result = await send(thread!, body.text, cap.mode, body.id, body.images, {
+        model: body.model, mayResume: task.status === 'finished' || task.status === 'failed',
       });
       db.prepare('UPDATE messages SET state = ?, detail = ?, queue_id = ? WHERE id = ? AND state = \'dispatching\'')
         .run(result.state, result.detail ?? null, result.queueId ?? null, body.id);
@@ -355,5 +322,5 @@ export function createSessionMessages(
     store = undefined;
   }
 
-  return { list, submit, mutateQueue, close };
+  return { list, submit, close };
 }

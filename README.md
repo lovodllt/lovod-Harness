@@ -29,7 +29,7 @@ BOARD_SYNC_URL='https://machine.example.ts.net' BOARD_SYNC_OWNER='you@example.co
 
 另一台电脑可克隆同一版本和子模块，或使用主机打包的电脑端压缩包。若要启用设备管理中的“下载电脑端”，仅需在打包机器先运行 `python3 work/agent-board-preview/pack_sync_agent.py`，并在上述启动命令前加上 `BOARD_SYNC_BUNDLE="$PWD/outputs/lovod-lookout-computer.zip"`。
 
-手机可直接打开该私网 HTTPS 地址。接入其他电脑时，在网页的设备管理中生成单次有效且 10 分钟到期的配对码，到目标电脑执行页面给出的两条命令完成连接。已配对机器后续运行 `npm --prefix work/agent-board-preview run sync:agent` 即可重连。Codex 的排队、插队和回答能力取决于对应本机是否有可用控制接口。
+手机可直接打开该私网 HTTPS 地址。接入其他电脑时，在网页的设备管理中生成单次有效且 10 分钟到期的配对码，到目标电脑执行页面给出的两条命令完成连接。已配对机器后续运行 `npm --prefix work/agent-board-preview run sync:agent` 即可重连。有可用控制接口的设备通过 Codex 原生队列发送消息，并支持回答会话问题。
 
 [同步入口改名、第三方域名与 GPT Sites 中转](docs/同步入口与域名.md)
 

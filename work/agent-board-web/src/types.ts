@@ -84,7 +84,7 @@ export type SyncDevice = { id: string; name: string; local: boolean; online: boo
 
 export type Timeline = { id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean };
 
-export type MessageMode = "queue" | "resume" | "steer";
+export type MessageMode = "queue" | "resume";
 export type ConversationFile = { name: string; text?: string };
 export type SessionMessage = {
   id: string;
@@ -111,13 +111,10 @@ export type CodexSessionControls = {
   models: { id: string; name: string }[];
   canChangeModel: boolean;
   modelOnSend: boolean;
-  activeTurnId?: string;
-  externalOwner: boolean;
   waitingOnQuestion: boolean;
   prompts: CodexPrompt[];
 };
 export type SessionMessages = {
   mode?: MessageMode; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
-  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; controls?: CodexSessionControls; queue?: QueuedMessage[];
+  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; controls?: CodexSessionControls;
 };
-export type QueuedMessage = { id: string; text: string; revision: string; files: string[]; images: number; editable: boolean };

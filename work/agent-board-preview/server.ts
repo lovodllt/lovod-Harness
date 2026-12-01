@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/handler.ts';
 import { createApiSettings, SettingsError } from './apiSettings.ts';
-import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, type QueueAction } from './codexControls.ts';
+import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel } from './codexControls.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
@@ -127,7 +127,6 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown } | null;
     const result = action?.type === 'answer' ? await answerCodexQuestion(task, action)
       : action?.type === 'model' ? await switchCodexModel(task, action.model)
-        : action?.type === 'queue-edit' || action?.type === 'queue-delete' ? await messages.mutateQueue(task, action as QueueAction)
         : await messages.submit(task, body);
     json(response, 200, result);
     return;

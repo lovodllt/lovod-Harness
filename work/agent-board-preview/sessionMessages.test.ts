@@ -44,6 +44,10 @@ test('intervention queues an active thread once and updates only from matching t
       inputs, turns: [{ turnId: 'target-turn', outcome: 'completed' }],
     })).messages[0].state, 'completed');
     await assert.rejects(messages.submit({ ...task, surface: '云端' }, { ...body, requestId: randomUUID() }), { status: 409 });
+    await assert.rejects(messages.submit(task, { ...body, requestId: randomUUID(), mode: 'steer' }), { status: 400 });
+    const next = { requestId: randomUUID(), text: '继续下一轮', mode: 'queue' };
+    assert.equal((await messages.submit({ ...task, status: 'finished' }, next)).state, 'queued');
+    assert.deepEqual(calls, [[thread, body.text, 'queue'], [thread, next.text, 'resume']]);
   } finally {
     reopened.close();
     messages.close();
