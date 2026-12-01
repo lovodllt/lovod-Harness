@@ -1,8 +1,8 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray, utilityProcess } from 'electron';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { openDesktopBoard } from './desktopBoard.mjs';
 
 const resources = fileURLToPath(new URL('.', import.meta.url));
 const runtime = join(resources, 'work', 'agent-board-preview');
@@ -12,7 +12,6 @@ const existingHub = 'http://127.0.0.1:4781';
 const services = new Set();
 let mainWindow;
 let settingsWindow;
-let remoteWindow;
 let tray;
 let quitting = false;
 let stateDirectory;
@@ -20,6 +19,8 @@ let localOrigin;
 let collectorOrigin;
 let agent;
 let remoteOrigin;
+let pairedDevice;
+let desktopBoard;
 
 function safeHttps(value) {
   if (typeof value !== 'string' || value.length > 512) return;
@@ -126,17 +127,10 @@ function showSyncSetup() {
   void settingsWindow.loadURL(url.href);
 }
 
-function showRemote() {
-  if (!remoteOrigin) { showSyncSetup(); return; }
-  if (remoteWindow && !remoteWindow.isDestroyed()) { remoteWindow.show(); remoteWindow.focus(); return; }
-  remoteWindow = boardWindow(remoteOrigin);
-}
-
 function installMenu() {
   const actions = [
-    { label: '打开本机看板', click: showMain },
-    { label: '打开同步看板', click: showRemote },
-    { label: '配对到同步看板…', click: showSyncSetup },
+    { label: '打开看板', click: showMain },
+    { label: '设备同步…', click: showSyncSetup },
     { type: 'separator' },
     { label: '退出 lovod-lookout', click: () => app.quit() },
   ];
@@ -159,6 +153,16 @@ function connector(args) {
     BOARD_SYNC_BOARD: collectorOrigin,
     BOARD_SYNC_AGENT_STATE: join(stateDirectory, 'sync-agent.json'),
   }, args);
+}
+
+async function readPairing() {
+  const saved = JSON.parse(await readFile(join(stateDirectory, 'sync-agent.json'), 'utf8'));
+  const origin = safeHttps(saved.url);
+  if (!origin || typeof saved.id !== 'string' || !/^[\da-f-]{36}$/.test(saved.id)) {
+    throw new Error('本机配对记录无效。');
+  }
+  remoteOrigin = origin;
+  pairedDevice = { origin, id: saved.id };
 }
 
 async function start() {
@@ -185,13 +189,16 @@ async function start() {
       BOARD_INTERVENTION_DB: join(stateDirectory, 'session-messages.sqlite'),
     });
     collectorOrigin = await waitForOutput(collector, /(http:\/\/127\.0\.0\.1:\d+)/, 10_000);
-    localOrigin ??= collectorOrigin;
   }
   try {
-    const saved = JSON.parse(await readFile(join(stateDirectory, 'sync-agent.json'), 'utf8'));
-    const url = safeHttps(saved.url);
-    if (url) { remoteOrigin = url; agent = connector([]); }
+    await readPairing();
+    agent = connector([]);
   } catch {}
+  if (!localOrigin) {
+    desktopBoard = await openDesktopBoard(collectorOrigin, () => pairedDevice);
+    localOrigin = desktopBoard.origin;
+    writeLog('桌面看板 ' + localOrigin + '\n');
+  }
 
   ipcMain.handle('lookout:pair', async (event, address, secret) => {
     if (!settingsWindow || event.sender !== settingsWindow.webContents || event.senderFrame !== event.sender.mainFrame
@@ -203,15 +210,16 @@ async function start() {
       throw new Error('请填写 HTTPS 同步地址和 12 位配对码。');
     }
     const next = connector([origin, secret.trim().toUpperCase()]);
-    try { await waitForOutput(next, /已连接 lovod-lookout 同步看板/, 14_000); }
+    try {
+      await waitForOutput(next, /已连接 lovod-lookout 同步看板/, 14_000);
+      await readPairing();
+    }
     catch {
       next.kill();
       throw new Error('配对未完成。请检查地址、Tailscale 连接和配对码的有效期。');
     }
     agent?.kill();
     agent = next;
-    if (remoteOrigin !== origin && remoteWindow && !remoteWindow.isDestroyed()) remoteWindow.close();
-    remoteOrigin = origin;
     return true;
   });
   installMenu();
@@ -225,6 +233,7 @@ else {
   app.on('before-quit', () => {
     quitting = true;
     tray?.destroy();
+    desktopBoard?.close();
     for (const child of services) child.kill();
   });
   app.whenReady().then(start).catch(error => {

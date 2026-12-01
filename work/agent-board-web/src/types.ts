@@ -71,6 +71,7 @@ export type Task = {
 export type Snapshot = {
   generatedAt: number;
   readOnly?: boolean;
+  syncStatus?: "connecting" | "online" | "offline";
   devices?: SyncDevice[];
   summarizer: {
     mode: "rules" | "llm"; model?: string; error?: string;

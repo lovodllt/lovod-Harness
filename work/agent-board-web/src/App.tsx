@@ -68,6 +68,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
 
   const devices = data?.devices;
   const readOnly = data?.readOnly === true;
+  const syncStatus = data?.syncStatus;
+  const canManageDevices = devices && !readOnly && (!syncStatus || syncStatus === "online");
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
   const allDeviceTasks = useMemo(() => (data?.tasks ?? []).filter(task => actualDevice === "all" || task.deviceId === actualDevice),
     [data, actualDevice]);
@@ -189,11 +191,13 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               <Sparkles size={12} />{summaryLabel}
             </span>
           )}
-          <span className={`live${offline ? " off" : ""}`} title={snap.error}>
+          <span className={`live${offline || syncStatus === "offline" ? " off" : ""}`} title={snap.error}>
             {offline ? <><WifiOff size={12} />{onConnectionSettings ? "看板离线" : "后端未连接 · 演示数据"}</>
+              : syncStatus === "offline" ? <><WifiOff size={12} />远程同步暂不可用</>
+              : syncStatus === "connecting" ? "正在连接同步主机"
               : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
-          {devices && !readOnly && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
+          {canManageDevices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
             <Monitor size={16} /><strong>设备管理</strong><span>{devices.filter(item => item.online).length}/{devices.length}</span>
           </button>}
           {onConnectionSettings && <button type="button" className="icon-btn connection-entry" onClick={onConnectionSettings}
@@ -248,7 +252,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         setPreferences(value);
         setSessionSettingsOpen(false);
       }} />}
-      {devicesOpen && devices && !readOnly && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
+      {devicesOpen && canManageDevices && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
     </div>
   );
 }
