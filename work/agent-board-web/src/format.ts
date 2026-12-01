@@ -12,7 +12,7 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
 export const STATUS_ORDER: TaskStatus[] = ["needs-you", "working", "failed", "idle", "unknown", "finished"];
 
 export const TOOL_META: Record<ToolId, { name: string; mark: string }> = {
-  codex: { name: "Codex", mark: "Cx" },
+  codex: { name: "GPT", mark: "GPT" },
   claude: { name: "Claude", mark: "Cl" },
   gemini: { name: "Gemini", mark: "Ge" },
   dsh: { name: "DSH", mark: "DS" },

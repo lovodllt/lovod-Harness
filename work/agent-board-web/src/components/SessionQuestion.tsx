@@ -31,8 +31,8 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
     }
   }
 
-  return <form className="chat-question" onSubmit={submit} aria-label="Codex 等你回答">
-    <div className="chat-question-heading"><CircleHelp size={15} /><strong>Codex 等你回答</strong></div>
+  return <form className="chat-question" onSubmit={submit} aria-label="GPT 等你回答">
+    <div className="chat-question-heading"><CircleHelp size={15} /><strong>GPT 等你回答</strong></div>
     <div className="chat-question-fields">
       {prompt.questions.map((question, index) => {
         const name = `${namespace}-${index}`;
@@ -57,7 +57,7 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
     </div>
     <div className="chat-question-actions">
       {error && <p className="chat-error" role="alert">{error}</p>}
-      {state === "unconfirmed" && <p className="chat-hint" role="status">答案已发送，等待 Codex 确认。</p>}
+      {state === "unconfirmed" && <p className="chat-hint" role="status">答案已发送，等待 GPT 确认。</p>}
       <button type="submit" className="chat-send" disabled={!canSubmit || state !== "idle"}>
         {state === "sent" ? "已回答" : state === "sending" ? "发送中…" : "提交回答"}
       </button>

@@ -170,7 +170,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><Radar size={18} /><span>LOVOD-Lookout</span></div>
+        <div className="brand"><Radar size={18} /><span>lovod-lookout</span></div>
         <div className="kpis">
           {(["needs-you", "working", "failed", "idle"] as TaskStatus[]).map((s) => (
             <button key={s} className={`kpi kpi-${s}${totals[s] ? "" : " zero"}`}

@@ -131,7 +131,7 @@ function connectHub() {
           save({ url: url.origin, id: message.id, secret: message.secret });
         }
         accepted = true;
-        console.log('已连接 LOVOD-Lookout 同步看板', url.origin);
+        console.log('已连接 lovod-lookout 同步看板', url.origin);
         void report(ws);
         return;
       }

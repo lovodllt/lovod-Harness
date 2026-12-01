@@ -1,6 +1,6 @@
 import { Layers, Plug, ChevronRight, Settings2 } from "lucide-react";
 import type { TaskStatus, Tool, ToolId } from "../types";
-import { STATUS_ORDER, STATUS_LABEL } from "../format";
+import { STATUS_ORDER, STATUS_LABEL, TOOL_META } from "../format";
 import { StatusDot, ToolMark } from "./ui";
 
 type Props = {
@@ -49,7 +49,7 @@ export function Sidebar({ tools, selected, onSelect, onSettings, onSessionSettin
             <ToolMark tool={t.id} />
             <span className="tool-body">
               <span className="tool-name">
-                {t.name}
+                {TOOL_META[t.id]?.name ?? t.name}
                 {attention > 0 && <span className="badge-attn" title="需要关注">{attention}</span>}
               </span>
               <span className="tool-sub" title={t.surfaces.join(" · ")}>{t.surfaces.join(" · ") || "未识别端"}</span>

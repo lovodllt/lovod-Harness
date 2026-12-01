@@ -36,7 +36,7 @@ const poller = createPoller({ adapters: [
   createAntigravityAdapter({ env }), claude, createDeepseekHarnessAdapter({ env, io: logs.io }),
 ], events: createEventStore(80), history: createHistoryStore(30), intervalMs: 2400 });
 const provider: Record<string, ToolId> = { codex: 'codex', 'claude-code': 'claude', 'gemini-cli': 'gemini', 'antigravity-cli': 'gemini', 'antigravity-app': 'gemini', 'deepseek-harness': 'dsh' };
-const names = { codex: 'Codex', claude: 'Claude', gemini: 'Gemini', dsh: 'DSH' } as const;
+const names = { codex: 'GPT', claude: 'Claude', gemini: 'Gemini', dsh: 'DSH' } as const;
 const sourceSurface: Record<string, string> = { 'gemini-cli': 'Gemini CLI', 'antigravity-cli': 'Antigravity CLI', 'antigravity-app': 'Antigravity 桌面端' };
 const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI', vscode: 'IDE 扩展', cloud: '云端', browser: '浏览器' };
 const generatedWorkspaces = resolve(homedir(), 'Documents/Codex');

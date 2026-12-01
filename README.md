@@ -1,4 +1,4 @@
-# LOVOD-Lookout
+# lovod-lookout
 
 ```bash
 git clone --recurse-submodules https://github.com/lovodllt/lovod-lookout.git

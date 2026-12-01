@@ -1,4 +1,4 @@
-# LOVOD-Lookout · 后端 v2
+# lovod-lookout · 后端 v2
 
 接口与字段定义：[需求与接口约定](../../docs/需求与接口约定.md)。
 

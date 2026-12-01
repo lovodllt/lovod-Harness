@@ -171,7 +171,7 @@ async function staticPage(response: ServerResponse, path: string) {
   const root = await realpath(dist).catch(() => undefined);
   if (!root) {
     response.writeHead(200, { 'Content-Type': mime['.html'] });
-    response.end('<!doctype html><meta charset="utf-8"><title>LOVOD-Lookout</title><p>后端已启动；等待前端构建 work/agent-board-web/dist。</p>');
+    response.end('<!doctype html><meta charset="utf-8"><title>lovod-lookout</title><p>后端已启动；等待前端构建 work/agent-board-web/dist。</p>');
     return;
   }
   const candidate = resolve(root, '.' + path);
@@ -242,5 +242,5 @@ const server = createServer(async (request, response) => {
 });
 server.listen(Number(port), '127.0.0.1', () => {
   const address = server.address();
-  if (address && typeof address !== 'string') console.log(`LOVOD-Lookout: http://127.0.0.1:${address.port}/`);
+  if (address && typeof address !== 'string') console.log(`lovod-lookout: http://127.0.0.1:${address.port}/`);
 });

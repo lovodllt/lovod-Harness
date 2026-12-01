@@ -465,7 +465,7 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
                       }} />
                     <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
                       disabled={!baseMode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} /></button>
-                    {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在运行此会话的 Codex 客户端切换模型"}>
+                    {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在原客户端切换模型"}>
                       <select aria-label="模型" value={pickedModel} disabled={!controls.canChangeModel || busy || changingModel}
                         onChange={event => void changeModel(event.target.value)}>
                         <option value="">{controls.models.find(item => item.id === controls.model)?.name ?? controls.model}</option>
@@ -474,7 +474,7 @@ export function SessionIntervention({ task, connected, messageLimit }: { task: T
                       <ChevronDown size={12} aria-hidden="true" />
                     </label>}
                     {(baseMode === "queue" || activeTurn || steerTurn) && <label className="chat-control"
-                      title={controls?.externalOwner ? "插队需要连接正在执行此会话的 Codex 实例" : "选择排队或加入当前轮次"}>
+                      title={controls?.externalOwner ? "插队需要连接正在执行此会话的实例" : "选择排队或加入当前轮次"}>
                       <select aria-label="发送方式" value={steerTurn ? "steer" : "normal"} disabled={busy} onChange={event => {
                         pending.current = undefined;
                         setSteerTurn(event.target.value === "steer" ? activeTurn : undefined);

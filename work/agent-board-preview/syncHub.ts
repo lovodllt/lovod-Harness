@@ -93,7 +93,7 @@ function deviceList(): DeviceStatus[] {
 function address(request: IncomingMessage) {
   const host = request.headers.host?.toLowerCase();
   if (!host) return;
-  const local = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host);
+  const local = /^(?:lovod-lookout\.localhost|localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host);
   if (local && !request.headers['x-forwarded-for'] && !request.headers['x-forwarded-proto'] && !request.headers['tailscale-user-login']) {
     return 'http://' + host;
   }
@@ -282,6 +282,12 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       }
       await localFile(request, response, url.pathname, incoming); return;
     }
+    if (publicURL && incoming.startsWith('https:') && incoming !== publicURL.origin
+      && request.method === 'GET' && url.pathname === '/') {
+      response.writeHead(307, { Location: publicURL.origin + '/' + url.search });
+      response.end();
+      return;
+    }
     if (url.pathname === '/api/sync/devices' && request.method === 'GET') {
       json(response, 200, { devices: deviceList(), url: publicURL?.origin ?? incoming, bundle: bundle ? '/api/sync/download' : undefined }); return;
     }
@@ -398,10 +404,10 @@ async function refreshLocal() {
 void refreshLocal();
 server.listen(port, '127.0.0.1', () => {
   const bound = server.address();
-  if (bound && typeof bound !== 'string') console.log('LOVOD-Lookout 同步服务 http://127.0.0.1:' + bound.port);
+  if (bound && typeof bound !== 'string') console.log('lovod-lookout 同步服务 http://127.0.0.1:' + bound.port);
 });
 if (viewPort !== undefined) {
   const viewHost = '127.0.0.1:' + viewPort;
   const viewServer = createServer((request, response) => void serve(request, response, viewHost));
-  viewServer.listen(viewPort, '127.0.0.1', () => console.log('LOVOD-Lookout 只读入口 http://' + viewHost));
+  viewServer.listen(viewPort, '127.0.0.1', () => console.log('lovod-lookout 只读入口 http://' + viewHost));
 }

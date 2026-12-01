@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { createServer, get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,7 +22,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const task = { id: 'codex:test', tool: 'codex', title: 'Test task', status: 'working', updatedAt: Date.now() };
   const conversation = [{ role: 'user', text: 'Test message' }];
   const board = createServer((request, response) => {
-    if (request.url === '/') { response.end('LOVOD-Lookout'); return; }
+    if (request.url === '/') { response.end('lovod-lookout'); return; }
     response.setHeader('Content-Type', 'application/json');
     const body = request.url === '/api/v2/snapshot'
       ? { tasks: [task], tools: [], summarizer: { mode: 'rules' } }
@@ -38,7 +38,8 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const child = spawn(process.execPath, ['--experimental-transform-types', fileURLToPath(new URL('./syncHub.ts', import.meta.url))], {
     env: {
       ...process.env, BOARD_SYNC_BOARD: 'http://127.0.0.1:' + boardPort, BOARD_SYNC_PORT: String(hubPort),
-      BOARD_SYNC_VIEW_PORT: String(viewPort), BOARD_SYNC_URL: '', BOARD_SYNC_ALIASES: '',
+      BOARD_SYNC_VIEW_PORT: String(viewPort), BOARD_SYNC_URL: 'https://lovod-lookout.example.test',
+      BOARD_SYNC_ALIASES: 'https://lookout-legacy.example.test:8443', BOARD_SYNC_OWNER: 'owner@example.test',
       BOARD_SYNC_STATE: join(scratch, 'devices.json'), BOARD_SYNC_BUNDLE: '',
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -50,6 +51,17 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const hub = 'http://127.0.0.1:' + hubPort;
   const request = (base: string, path: string, options?: RequestInit) => fetch(base + path, {
     ...options, signal: AbortSignal.timeout(2000),
+  });
+  const requestWithHost = (path: string, headers: Record<string, string>) => new Promise<{
+    status: number | undefined; location: string | undefined; body: string;
+  }>((resolve, reject) => {
+    get(hub + path, { headers, signal: AbortSignal.timeout(2000) }, res => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => body += chunk);
+      res.on('end', () => resolve({ status: res.statusCode, location: res.headers.location, body }));
+      res.on('error', reject);
+    }).on('error', reject);
   });
   let remote: WebSocket | undefined;
   try {
@@ -63,12 +75,20 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal(snapshot?.readOnly, true, stderr);
     assert.equal(snapshot?.tasks[0]?.id, 'local|codex:test', stderr);
     const taskPath = '/api/v2/tasks/' + encodeURIComponent(snapshot.tasks[0].id);
-    assert.equal(await (await request(view, '/')).text(), 'LOVOD-Lookout');
+    assert.equal(await (await request(view, '/')).text(), 'lovod-lookout');
     assert.deepEqual((await (await request(view, taskPath + '/timeline')).json()).steps, [{ title: 'Test step' }]);
     assert.deepEqual(await (await request(view, taskPath + '/messages')).json(), {
       conversation, messages: [], reason: '当前入口仅支持查看。',
     });
     assert.equal((await (await request(hub, taskPath + '/messages')).json()).mode, 'queue');
+    const brandedHost = 'lovod-lookout.localhost:' + hubPort;
+    assert.equal((await requestWithHost('/', { Host: brandedHost })).status, 200);
+    assert.equal((await requestWithHost('/', { Host: brandedHost, 'X-Forwarded-Proto': 'https' })).status, 403);
+    const aliasHeaders = { Host: 'lookout-legacy.example.test:8443', 'Tailscale-User-Login': 'owner@example.test' };
+    const alias = await requestWithHost('/?task=local%7Ccodex%3Atest', aliasHeaders);
+    assert.equal(alias.status, 307);
+    assert.equal(alias.location, 'https://lovod-lookout.example.test/?task=local%7Ccodex%3Atest');
+    assert.equal(JSON.parse((await requestWithHost('/api/sync/devices', aliasHeaders)).body).url, 'https://lovod-lookout.example.test');
     for (const path of ['/api/sync/pair', taskPath + '/messages', '/api/v2/settings/summarizer']) {
       assert.equal((await request(view, path, { method: 'POST' })).status, 405);
     }

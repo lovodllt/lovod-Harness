@@ -127,7 +127,7 @@ function countBy(tool: ToolId): Record<TaskStatus, number> {
 }
 
 const tools: Tool[] = [
-  { id: "codex", name: "Codex", surfaces: ["桌面端", "CLI", "编辑器"], counts: countBy("codex") },
+  { id: "codex", name: "GPT", surfaces: ["桌面端", "CLI", "编辑器"], counts: countBy("codex") },
   { id: "claude", name: "Claude", surfaces: ["CLI"], counts: countBy("claude") },
   { id: "gemini", name: "Gemini", surfaces: ["Antigravity 桌面端", "Gemini CLI"], counts: countBy("gemini") },
   { id: "dsh", name: "DSH", surfaces: ["桌面端"], counts: countBy("dsh") },

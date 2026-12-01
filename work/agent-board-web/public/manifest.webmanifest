@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "LOVOD-Lookout",
-  "short_name": "LOVOD-Lookout",
+  "name": "lovod-lookout",
+  "short_name": "lovod-lookout",
   "lang": "zh-CN",
   "start_url": "/",
   "display": "standalone",
