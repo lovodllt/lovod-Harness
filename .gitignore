@@ -4,6 +4,7 @@
 /work/*
 !/work/agent-board-preview/
 !/work/agent-board-web/
+!/work/agent-board-desktop/
 !/work/agent-lookout/
 /work/agent-board-preview/app.js
 /work/agent-board-preview/build.mjs

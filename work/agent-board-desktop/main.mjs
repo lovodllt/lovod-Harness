@@ -1,0 +1,234 @@
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray, utilityProcess } from 'electron';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const resources = fileURLToPath(new URL('.', import.meta.url));
+const runtime = join(resources, 'work', 'agent-board-preview');
+const icon = join(resources, 'board-192.png');
+const settingsPage = new URL('./sync.html', import.meta.url);
+const existingHub = 'http://127.0.0.1:4781';
+const services = new Set();
+let mainWindow;
+let settingsWindow;
+let remoteWindow;
+let tray;
+let quitting = false;
+let stateDirectory;
+let localOrigin;
+let collectorOrigin;
+let agent;
+let remoteOrigin;
+
+function safeHttps(value) {
+  if (typeof value !== 'string' || value.length > 512) return;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/' && !url.search && !url.hash) return url.origin;
+  } catch {}
+}
+
+function writeLog(chunk) {
+  void appendFile(join(stateDirectory, 'desktop.log'), chunk, { mode: 0o600 }).catch(() => {});
+}
+
+function launch(entry, options, args = []) {
+  const child = utilityProcess.fork(join(runtime, entry + '.js'), args, {
+    cwd: stateDirectory, env: { ...process.env, ...options }, stdio: 'pipe', serviceName: 'lovod-lookout ' + entry,
+  });
+  services.add(child);
+  child.once('exit', () => services.delete(child));
+  child.stdout?.on('data', writeLog);
+  child.stderr?.on('data', writeLog);
+  return child;
+}
+
+function waitForOutput(child, expression, timeout) {
+  return new Promise((resolve, reject) => {
+    let output = '';
+    const done = (error, result) => {
+      clearTimeout(timer);
+      child.stdout?.off('data', read);
+      child.off('exit', exited);
+      if (error) reject(error); else resolve(result);
+    };
+    const read = chunk => {
+      output = (output + chunk.toString()).slice(-4096);
+      const match = output.match(expression);
+      if (match) done(undefined, match[1] ?? match[0]);
+    };
+    const exited = () => done(new Error('后台进程已退出。'));
+    const timer = setTimeout(() => done(new Error('后台进程响应超时。')), timeout);
+    child.stdout?.on('data', read);
+    child.once('exit', exited);
+  });
+}
+
+async function probe(origin, path) {
+  const response = await fetch(origin + path, { redirect: 'error', signal: AbortSignal.timeout(1800) });
+  if (!response.ok) throw new Error('看板暂时不可用。');
+  return response.json();
+}
+
+function windowOptions(extra = {}) {
+  return { show: false, icon, backgroundColor: '#12151b', ...extra, webPreferences: {
+    sandbox: true, contextIsolation: true, nodeIntegration: false, ...extra.webPreferences,
+  } };
+}
+
+function boardWindow(origin) {
+  const window = new BrowserWindow(windowOptions({ width: 1180, height: 820, minWidth: 355, minHeight: 520, title: 'lovod-lookout' }));
+  window.setMenuBarVisibility(false);
+  window.webContents.on('will-navigate', (event, target) => {
+    if (new URL(target).origin !== origin) event.preventDefault();
+  });
+  window.webContents.on('will-redirect', (event, target) => {
+    if (new URL(target).origin !== origin) event.preventDefault();
+  });
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  window.once('ready-to-show', () => window.show());
+  void window.loadURL(origin).catch(() => {
+    if (!window.isDestroyed()) { window.close(); dialog.showErrorBox('lovod-lookout', '看板暂时不可用。请检查同步主机和 Tailscale。'); }
+  });
+  return window;
+}
+
+function showMain() {
+  if (!localOrigin) return;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
+    return;
+  }
+  mainWindow = boardWindow(localOrigin);
+  mainWindow.on('close', event => {
+    if (!quitting && tray) { event.preventDefault(); mainWindow.hide(); }
+  });
+}
+
+function showSyncSetup() {
+  if (!collectorOrigin) return;
+  if (settingsWindow && !settingsWindow.isDestroyed()) { settingsWindow.focus(); return; }
+  settingsWindow = new BrowserWindow(windowOptions({
+    width: 495, height: 372, resizable: false, title: '设备同步', parent: mainWindow,
+    webPreferences: { preload: join(resources, 'sync-preload.cjs') },
+  }));
+  settingsWindow.setMenu(null);
+  settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
+  settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  settingsWindow.once('ready-to-show', () => settingsWindow.show());
+  const url = new URL(settingsPage);
+  if (remoteOrigin) url.searchParams.set('origin', remoteOrigin);
+  void settingsWindow.loadURL(url.href);
+}
+
+function showRemote() {
+  if (!remoteOrigin) { showSyncSetup(); return; }
+  if (remoteWindow && !remoteWindow.isDestroyed()) { remoteWindow.show(); remoteWindow.focus(); return; }
+  remoteWindow = boardWindow(remoteOrigin);
+}
+
+function installMenu() {
+  const actions = [
+    { label: '打开本机看板', click: showMain },
+    { label: '打开同步看板', click: showRemote },
+    { label: '配对到同步看板…', click: showSyncSetup },
+    { type: 'separator' },
+    { label: '退出 lovod-lookout', click: () => app.quit() },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: 'lovod-lookout', submenu: actions },
+    { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' },
+      { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
+    { label: '查看', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }] },
+  ]));
+  try {
+    tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 22, height: 22 }));
+    tray.setToolTip('lovod-lookout');
+    tray.setContextMenu(Menu.buildFromTemplate(actions));
+    tray.on('click', showMain);
+  } catch {}
+}
+
+function connector(args) {
+  return launch('syncAgent', {
+    BOARD_SYNC_BOARD: collectorOrigin,
+    BOARD_SYNC_AGENT_STATE: join(stateDirectory, 'sync-agent.json'),
+  }, args);
+}
+
+async function start() {
+  stateDirectory = app.getPath('userData');
+  await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
+  try {
+    if (!process.argv.includes('--local-only')) {
+      const meta = await probe(existingHub, '/api/sync/devices');
+      if (Array.isArray(meta.devices) && meta.devices.some(device => device.local)) {
+        localOrigin = existingHub;
+        remoteOrigin = safeHttps(meta.url);
+        const local = 'http://127.0.0.1:4780';
+        const snapshot = await probe(local, '/api/v2/snapshot').catch(() => undefined);
+        if (Array.isArray(snapshot?.tasks)) collectorOrigin = local;
+      }
+    }
+  } catch {}
+  if (!collectorOrigin) {
+    const collector = launch('server', {
+      BOARD_PORT: '0',
+      BOARD_CONFIG_PATH: join(stateDirectory, 'summarizer.json'),
+      BOARD_INTERVENTION_DB: join(stateDirectory, 'session-messages.sqlite'),
+    });
+    collectorOrigin = await waitForOutput(collector, /(http:\/\/127\.0\.0\.1:\d+)/, 10_000);
+    localOrigin ??= collectorOrigin;
+  }
+  try {
+    const saved = JSON.parse(await readFile(join(stateDirectory, 'sync-agent.json'), 'utf8'));
+    const url = safeHttps(saved.url);
+    if (url) { remoteOrigin = url; agent = connector([]); }
+  } catch {}
+
+  ipcMain.handle('lookout:pair', async (event, address, secret) => {
+    if (!settingsWindow || event.sender !== settingsWindow.webContents || event.senderFrame !== event.sender.mainFrame
+      || event.senderFrame.url.split('?')[0] !== settingsPage.href) {
+      throw new Error('无效的配对窗口。');
+    }
+    const origin = safeHttps(address);
+    if (!origin || typeof secret !== 'string' || !/^[\da-f]{12}$/i.test(secret.trim())) {
+      throw new Error('请填写 HTTPS 同步地址和 12 位配对码。');
+    }
+    const next = connector([origin, secret.trim().toUpperCase()]);
+    try { await waitForOutput(next, /已连接 lovod-lookout 同步看板/, 14_000); }
+    catch {
+      next.kill();
+      throw new Error('配对未完成。请检查地址、Tailscale 连接和配对码的有效期。');
+    }
+    agent?.kill();
+    agent = next;
+    if (remoteOrigin !== origin && remoteWindow && !remoteWindow.isDestroyed()) remoteWindow.close();
+    remoteOrigin = origin;
+    return true;
+  });
+  installMenu();
+  showMain();
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', showMain);
+  app.on('window-all-closed', () => { if (!tray) app.quit(); });
+  app.on('before-quit', () => {
+    quitting = true;
+    tray?.destroy();
+    for (const child of services) child.kill();
+  });
+  app.whenReady().then(start).catch(error => {
+    dialog.showErrorBox('lovod-lookout', '启动失败。\n' + error.message);
+    app.exit(1);
+  });
+}

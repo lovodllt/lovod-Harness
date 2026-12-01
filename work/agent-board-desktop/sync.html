@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<title>设备同步</title>
+<link rel="stylesheet" href="sync.css">
+<main>
+  <h1>配对到同步看板</h1>
+  <p>从同步主机的「设备管理」复制地址和配对码。</p>
+  <form>
+    <label>同步地址<input id="origin" name="origin" type="url" placeholder="https://lovod-lookout.…ts.net" required></label>
+    <label>配对码<input name="code" autocomplete="off" spellcheck="false" maxlength="12" required></label>
+    <div><button type="submit">配对</button></div>
+  </form>
+  <p id="status" role="status"></p>
+</main>
+<script src="sync.js" defer></script>
+</html>

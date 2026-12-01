@@ -19,7 +19,7 @@ const mime: Record<string, string> = {
   '.webmanifest': 'application/manifest+json',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.map': 'application/json',
 };
-const collector = new Worker(new URL('./collector.ts', import.meta.url));
+const collector = new Worker(new URL(import.meta.url.endsWith('.ts') ? './collector.ts' : './collector.js', import.meta.url));
 const settings = createApiSettings();
 const messages = createSessionMessages();
 const settingsPath = '/api/v2/settings/summarizer';
