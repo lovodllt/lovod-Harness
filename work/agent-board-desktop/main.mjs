@@ -3,6 +3,7 @@ import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDesktopBoard } from './desktopBoard.mjs';
+import { desktopDictation } from './dictation.mjs';
 
 const resources = fileURLToPath(new URL('.', import.meta.url));
 const runtime = join(resources, 'work', 'agent-board-preview');
@@ -79,7 +80,10 @@ function windowOptions(extra = {}) {
 }
 
 function boardWindow(origin) {
-  const window = new BrowserWindow(windowOptions({ width: 1180, height: 820, minWidth: 355, minHeight: 520, title: 'lovod-lookout' }));
+  const window = new BrowserWindow(windowOptions({
+    width: 1180, height: 820, minWidth: 355, minHeight: 520, title: 'lovod-lookout',
+    webPreferences: { preload: join(resources, 'dictation-preload.cjs') },
+  }));
   window.setMenuBarVisibility(false);
   window.webContents.on('will-navigate', (event, target) => {
     if (new URL(target).origin !== origin) event.preventDefault();
@@ -199,6 +203,28 @@ async function start() {
     localOrigin = desktopBoard.origin;
     writeLog('桌面看板 ' + localOrigin + '\n');
   }
+
+  const dictation = desktopDictation(stateDirectory);
+  function validateDictationWindow(event) {
+    if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
+      || event.senderFrame !== event.sender.mainFrame || new URL(event.senderFrame.url).origin !== localOrigin) {
+      throw new Error('请在本机看板内使用系统听写。');
+    }
+  }
+  ipcMain.handle('lookout:dictation-status', event => {
+    validateDictationWindow(event);
+    return dictation.status();
+  });
+  ipcMain.handle('lookout:dictation-enabled', (event, enabled) => {
+    validateDictationWindow(event);
+    if (typeof enabled !== 'boolean') throw new Error('无效的听写设置。');
+    return dictation.setEnabled(enabled);
+  });
+  ipcMain.handle('lookout:dictation-start', event => {
+    validateDictationWindow(event);
+    if (!mainWindow.isFocused()) throw new Error('请先聚焦会话输入框。');
+    return dictation.start(mainWindow.getNativeWindowHandle());
+  });
 
   ipcMain.handle('lookout:pair', async (event, address, secret) => {
     if (!settingsWindow || event.sender !== settingsWindow.webContents || event.senderFrame !== event.sender.mainFrame
