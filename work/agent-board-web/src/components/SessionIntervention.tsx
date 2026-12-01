@@ -77,7 +77,7 @@ function ChatBubble({ text, role, at, images, files, tool, receipt }: Omit<Conve
         {receipt && (
           <div className="chat-receipt" aria-live="polite">
             <span className={`receipt-${receipt.state}`}>{receiptLabels[receipt.state]}</span>
-            {receipt.detail && <small>{receipt.detail}</small>}
+            {receipt.detail && receipt.state !== "processing" && receipt.state !== "completed" && <small>{receipt.detail}</small>}
           </div>
         )}
       </div>
