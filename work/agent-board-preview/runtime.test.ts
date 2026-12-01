@@ -9,7 +9,7 @@ import * as zlib from 'node:zlib';
 import { activeLinuxLocks } from './codexWriterLocks.ts';
 import { decodeDshTail } from './logs.ts';
 import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
-import { DAY_MS, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
+import { DAY_MS, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
 import { newStats, type Activity, type Task } from './types.ts';
 
 const zstd = zlib as unknown as { zstdCompressSync(data: Buffer, options: object): Buffer; constants: { ZSTD_c_checksumFlag: number } };
@@ -145,6 +145,14 @@ test('recent active sessions can establish tool presence when the adapter does n
   assert.equal(sessionShowsToolInUse({ ...recent, alive: false }, now), false);
   assert.equal(sessionShowsToolInUse({ ...recent, lastWriteAt: 1 }, now + 1), false);
   assert.equal(sessionShowsToolInUse({ ...recent, status: 'idle', alive: true }, now), true);
+});
+
+test('an older rollout modification time does not hide a newer status event', () => {
+  const now = 2 * DAY_MS;
+  const session = { status: 'working' as const, lastWriteAt: 1000, statusSince: now - 5000, startedAt: 1000 };
+  assert.equal(sessionUpdatedAt(session), now - 5000);
+  assert.equal(sessionShowsToolInUse(session, now), true);
+  assert.equal(sessionUpdatedAt({ ...session, lastWriteAt: now - 1000 }), now - 1000);
 });
 
 test('the Linux lock table distinguishes devices and ignores processes that are still waiting for a lock', () => {

@@ -372,8 +372,9 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     const recent = Date.now() - HISTORY_AVAILABLE_MS;
     const selected = extras.filter(entry => entry.updatedAt >= recent && !known.has(entry.id)).slice(0, 100);
     for (const entry of selected) files.set(entry.id, entry.path);
+    const codexPaths = new Set(selected.filter(entry => entry.source === 'codex').map(entry => entry.path));
     appStates = antigravityAppStates(appHome, discovered);
-    const normalized = await Promise.all(discovered.map(async session => {
+    const normalized = await Promise.all([...discovered, ...attached.map(({ session }) => session)].map(async session => {
       if (session.source === 'antigravity-app') {
         const state = appStates.get(session.id);
         let name = usableAntigravityTitle(session.name) ?? state?.title;
@@ -385,12 +386,20 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
         return { ...session, name: name ?? 'Antigravity 会话', status: state?.status ?? session.status,
           statusSince: state?.status && state.status !== session.status ? state.at ?? session.statusSince : session.statusSince };
       }
-      const path = session.source === 'codex' && session.surface === 'vscode' ? files.get(session.id) : undefined;
-      return path && await isCodexDesktop(path) ? { ...session, surface: 'desktop' as const } : session;
+      const path = session.source === 'codex' ? files.get(session.id) : undefined;
+      if (!path) return session;
+      codexPaths.add(path);
+      // Windows can keep an open rollout's modification time stale while appending new events.
+      const [record, desktop] = await Promise.all([
+        readArchivedCodex(path).catch(() => undefined),
+        session.surface === 'vscode' ? isCodexDesktop(path) : false,
+      ]);
+      const lastWriteAt = record?.at != null && record.at > (session.lastWriteAt ?? 0) ? record.at : session.lastWriteAt;
+      return { ...session, lastWriteAt, surface: desktop ? 'desktop' as const : session.surface };
     }));
     const history = await Promise.all(selected.map(archived));
-    codexHistory.keepOnly(new Set(selected.filter(entry => entry.source === 'codex').map(entry => entry.path)));
-    return [...normalized, ...attached.map(({ session }) => session), ...history.filter((entry): entry is Session => !!entry && (entry.lastWriteAt ?? 0) >= recent)];
+    codexHistory.keepOnly(codexPaths);
+    return [...normalized, ...history.filter((entry): entry is Session => !!entry && (entry.lastWriteAt ?? 0) >= recent)];
   }
 
   function sessionId(session: Session) {

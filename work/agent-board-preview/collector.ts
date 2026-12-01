@@ -18,7 +18,7 @@ import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
-import { HISTORY_AVAILABLE_MS, sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
+import { HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
 import { rulesStage } from './taskStage.ts';
 import { display } from './traceFields.ts';
@@ -43,7 +43,6 @@ const generatedWorkspaces = resolve(homedir(), 'Documents/Codex');
 const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 let sessions = new Map<string, Session>();
 let loggedFailure = '';
-const updated = (session: Session) => Math.floor(session.lastWriteAt ?? session.statusSince ?? session.startedAt ?? 0);
 function asTask(session: BoardSession, parsed?: Activity): Task {
   const { status, statusSince, statusBasis } = resolveTaskStatus(session, parsed);
   const waitingReason = session.waitingReason === 'permission' || session.waitingReason === 'question' ? session.waitingReason : 'other';
@@ -60,7 +59,7 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
   return {
     id: session.id, sessionId: logs.sessionId(session), attachedTo: session.attachedTo, tool: provider[session.source], title,
     surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
-    project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: updated(session), status,
+    project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: sessionUpdatedAt(session), status,
     statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: parsed?.turn,
     stats: parsed?.stats ?? newStats(), files: parsed?.files, tokens: parsed?.tokens,
     depth: parsed?.depth ?? 'session-only', headline: rulesHeadline(status, parsed, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
@@ -76,12 +75,12 @@ async function refresh() {
       const tool = provider[session.source];
       if (tool && sessionShowsToolInUse(session, now)) detected.add(tool);
     }
-    const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, updated(session), now, HISTORY_AVAILABLE_MS))
-      .sort((left, right) => updated(right) - updated(left));
-    const detailIds = new Set(all.filter(session => visibleSession(session.status, updated(session), now)).slice(0, 15).map(session => session.id));
+    const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, sessionUpdatedAt(session), now, HISTORY_AVAILABLE_MS))
+      .sort((left, right) => sessionUpdatedAt(right) - sessionUpdatedAt(left));
+    const detailIds = new Set(all.filter(session => visibleSession(session.status, sessionUpdatedAt(session), now)).slice(0, 15).map(session => session.id));
     const list = [...all].sort((left, right) => {
       const active = (session: Session) => Number(session.status === 'working' || session.status === 'needs-you');
-      return active(right) - active(left) || updated(right) - updated(left);
+      return active(right) - active(left) || sessionUpdatedAt(right) - sessionUpdatedAt(left);
     }).slice(0, 60);
     const activeSummarizer = summarizer;
     const observed = await Promise.all(list.map(async session => {
