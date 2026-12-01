@@ -5,8 +5,10 @@ import * as zlib from 'node:zlib';
 import { nodeIo, type ReadOnlyIo } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
 import { appHomeFor } from '../agent-lookout/src/collector/adapters/antigravity/app/index.ts';
 import { CODEX_HOME_ENV, CODEX_OWN_HOME_ENV } from '../agent-lookout/src/collector/adapters/codex/index.ts';
+import { createRolloutReader, parseCodexTime, readMetaLine, type RolloutMeta } from '../agent-lookout/src/collector/adapters/codex/rolloutFile.ts';
 import { createRolloutFinder, threadIdOfRollout } from '../agent-lookout/src/collector/adapters/codex/rollouts.ts';
 import { createSessionIndexReader } from '../agent-lookout/src/collector/adapters/codex/sessionIndex.ts';
+import { lastActivity } from '../agent-lookout/src/collector/adapters/codex/toSession.ts';
 import { isCodexSessionSource, mapCodexSurface } from '../agent-lookout/src/core/mapping/codexMapping.ts';
 import { deepseekHarnessSessionsDirFor } from '../agent-lookout/src/collector/adapters/deepseek-harness/home.ts';
 import { frameAt, FRAME_TEXT_MAX, zstdOf } from '../agent-lookout/src/collector/adapters/deepseek-harness/zstdFrames.ts';
@@ -14,9 +16,10 @@ import { sessionIdOf } from '../agent-lookout/src/collector/adapters/deepseek-ha
 import { geminiCliSessionId } from '../agent-lookout/src/collector/adapters/gemini-cli/toSession.ts';
 import { geminiCliFolder, geminiCliSeatbeltFolder } from '../agent-lookout/src/collector/adapters/gemini-cli/index.ts';
 import type { Session, SourceId } from '../agent-lookout/src/core/sessions/session.ts';
+import { plausibleTime } from '../agent-lookout/src/core/time.ts';
 import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
 import { createCodexAttachmentReader } from './codexAttachments.ts';
-import { readConversationLog } from './conversationHistory.ts';
+import { readConversationLog, scanLogLines } from './conversationHistory.ts';
 import { HISTORY_AVAILABLE_MS } from './sessionVisibility.ts';
 import { display, stripContext, time } from './traceFields.ts';
 import { newStats, type Activity } from './types.ts';
@@ -76,6 +79,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
   const codexHome = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || join(home, '.codex'));
   const codexIndex = createSessionIndexReader(join(codexHome, 'session_index.jsonl'), nodeIo);
   const codexAttachments = createCodexAttachmentReader(codexHome, codexIndex.names);
+  const codexHistory = createRolloutReader(nodeIo);
   const rollouts = createRolloutFinder({ sessionsDir: join(codexHome, 'sessions'), io: {
     ...nodeIo, async readdir(path) { return [...new Set((await nodeIo.readdir(path)).map(name => name.replace(/\.jsonl\.zst$/, '.jsonl')))]; },
   } });
@@ -265,7 +269,30 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     return [...new Map([...ordered].reverse().map(entry => [entry.id, entry])).values()].sort((left, right) => right.updatedAt - left.updatedAt);
   }
 
-  async function archived(entry: Extra): Promise<Session> {
+  async function readArchivedCodex(path: string) {
+    const now = Date.now();
+    if (!path.endsWith('.zst')) {
+      const info = await nodeIo.lstat(path);
+      if (info.kind !== 'file') return;
+      const state = await codexHistory.read(path, info);
+      return { meta: state.meta, at: lastActivity(state, now) };
+    }
+
+    const file = await nodeIo.openRegular(path);
+    try {
+      let meta: RolloutMeta | null = null;
+      let at: number | null = null;
+      // Codex writes the timestamp first. Avoid parsing large tool payloads.
+      await scanLogLines(file, true, line => {
+        if (!line.trimEnd().endsWith('}')) return;
+        meta ??= readMetaLine(line);
+        at = plausibleTime(parseCodexTime(/^\s*\{\s*"timestamp"\s*:\s*"([^"]{1,64})"/.exec(line)?.[1]), now) ?? at;
+      });
+      return { meta, at };
+    } finally { await file.close(); }
+  }
+
+  async function archived(entry: Extra): Promise<Session | undefined> {
     const key = `${entry.path}:${entry.updatedAt}`;
     const known = headers.get(key);
     if (known) return known;
@@ -274,7 +301,18 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       let startedAt: number | null = null;
       let title: string | undefined;
       let surface: Session['surface'] = 'unknown';
-      try {
+      let activityAt = entry.updatedAt;
+      if (entry.source === 'codex') {
+        const record = await readArchivedCodex(entry.path).catch(() => undefined);
+        if (!record?.meta || record.at === null || !isCodexSessionSource(record.meta.source, record.meta)) return;
+        const { meta, at } = record;
+        // File mtime is only for discovery. Touching or restoring a rollout is not a new chat event.
+        activityAt = at;
+        cwd = display(meta.cwd, 900) ?? null;
+        startedAt = parseCodexTime(meta.timestamp);
+        surface = meta.originator === 'codex_work_desktop' ? 'desktop' : mapCodexSurface(meta.source, meta.originator);
+        title = (await codexIndex.names()).get(entry.id.slice('codex:'.length));
+      } else try {
         const file = await nodeIo.openRegular(entry.path);
         try {
           const bytes = Buffer.from(await file.read(0, Math.min(file.info.size, 32768)));
@@ -288,26 +326,15 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
             try { row = JSON.parse(line); } catch { continue; }
             cwd ??= display(row.cwd, 900) ?? null;
             startedAt ??= time(row.createdAt ?? row.timestamp ?? row.created_at ?? row.startTime) ?? null;
-            if (entry.source === 'codex' && row.type === 'session_meta') {
-              if (!isCodexSessionSource(row.payload?.source, {
-                parentThreadId: row.payload?.parent_thread_id, threadSource: row.payload?.thread_source, attachedThread: row.payload?.attached_thread,
-              })) return undefined;
-              cwd ??= display(row.payload?.cwd, 900) ?? null;
-              surface = mapCodexSurface(row.payload?.source, row.payload?.originator);
-            }
             if (row.type === 'USER_INPUT' && typeof row.content === 'string') title ??= display(stripContext(row.content), 110);
             if (row.type === 'user' && typeof row.message?.content === 'string') title ??= display(row.message.content, 110);
             if (entry.source === 'gemini-cli') title ??= display(row.title ?? row.$set?.title, 110);
           }
         } finally { await file.close(); }
       } catch {}
-      if (entry.source === 'codex') {
-        title ??= (await codexIndex.names().catch(() => new Map<string, string>())).get(entry.id.slice('codex:'.length));
-        if (surface === 'vscode' && await isCodexDesktop(entry.path)) surface = 'desktop';
-      }
       const project = cwd ? basename(cwd) : null;
       const fallback: Partial<Record<SourceId, string>> = { codex: 'GPT 历史会话', 'gemini-cli': 'Gemini CLI 历史会话', 'claude-code': 'Claude Code 历史会话', 'deepseek-harness': 'DSH 历史会话' };
-      return { source: entry.source, id: entry.id, name: title ?? project ?? fallback[entry.source] ?? 'Antigravity 历史会话', status: 'unknown', surface, startedAt, lastWriteAt: entry.updatedAt, statusSince: null, cwd, project, links: {}, stale: true } satisfies Session;
+      return { source: entry.source, id: entry.id, name: title ?? project ?? fallback[entry.source] ?? 'Antigravity 历史会话', status: 'unknown', surface, startedAt, lastWriteAt: activityAt, statusSince: null, cwd, project, links: {}, stale: true } satisfies Session;
     })();
     headers.set(key, result);
     while (headers.size > 130) headers.delete(headers.keys().next().value!);
@@ -347,7 +374,8 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       return path && await isCodexDesktop(path) ? { ...session, surface: 'desktop' as const } : session;
     }));
     const history = await Promise.all(selected.map(archived));
-    return [...normalized, ...attached.map(({ session }) => session), ...history.filter((entry): entry is Session => !!entry)];
+    codexHistory.keepOnly(new Set(selected.filter(entry => entry.source === 'codex').map(entry => entry.path)));
+    return [...normalized, ...attached.map(({ session }) => session), ...history.filter((entry): entry is Session => !!entry && (entry.lastWriteAt ?? 0) >= recent)];
   }
 
   function sessionId(session: Session) {

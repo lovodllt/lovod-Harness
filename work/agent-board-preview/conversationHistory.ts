@@ -30,8 +30,8 @@ function carriesConversation(source: SourceId, line: string): boolean {
   return ['USER_INPUT', 'PLANNER_RESPONSE', 'ERROR_MESSAGE'].includes(row?.type);
 }
 
-/** Read large transcripts by line and retain conversation events, without holding tool output in memory. */
-export async function readConversationLog(file: OpenFile, source: SourceId, compressed: boolean) {
+/** Visit each transcript line and report whether the stream ended in an incomplete frame. */
+export async function scanLogLines(file: OpenFile, compressed: boolean, visit: (line: string) => void) {
   const size = file.info.size;
   const sourceBytes = Readable.from((async function* () {
     for (let offset = 0; offset < size; offset += 256 * 1024) {
@@ -41,13 +41,12 @@ export async function readConversationLog(file: OpenFile, source: SourceId, comp
     }
   })());
   const zip = zlib as typeof zlib & { createZstdDecompress?: () => NodeJS.ReadWriteStream };
-  if (compressed && !zip.createZstdDecompress) { sourceBytes.destroy(); return { text: '', clipped: true }; }
+  if (compressed && !zip.createZstdDecompress) { sourceBytes.destroy(); return true; }
   const input = compressed ? sourceBytes.compose(zip.createZstdDecompress!()) : sourceBytes;
   const lines = createInterface({ input, crlfDelay: Infinity });
-  const selected: string[] = [];
   let clipped = false;
   try {
-    for await (const line of lines) if (carriesConversation(source, line)) selected.push(line);
+    for await (const line of lines) visit(line);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'Z_BUF_ERROR') throw error;
     clipped = true; // A still-writing compressed transcript can end partway through a frame.
@@ -55,6 +54,15 @@ export async function readConversationLog(file: OpenFile, source: SourceId, comp
     lines.close();
     input.destroy();
   }
+  return clipped;
+}
+
+/** Read large transcripts by line and retain conversation events, without holding tool output in memory. */
+export async function readConversationLog(file: OpenFile, source: SourceId, compressed: boolean) {
+  const selected: string[] = [];
+  const clipped = await scanLogLines(file, compressed, line => {
+    if (carriesConversation(source, line)) selected.push(line);
+  });
   return { text: selected.join('\n'), clipped };
 }
 
