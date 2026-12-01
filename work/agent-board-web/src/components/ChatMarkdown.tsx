@@ -6,6 +6,7 @@ import remarkMath from "remark-math";
 import remarkBreaks from "remark-breaks";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
+import chatEmphasis from "./chatEmphasis";
 import "katex/dist/katex.min.css";
 
 function CodeBlock({ node, children }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
@@ -59,7 +60,7 @@ const components: Components = {
 
 export default function ChatMarkdown({ text, preserveLines }: { text: string; preserveLines: boolean }) {
   return <div className="chat-text chat-markdown">
-    <Markdown skipHtml components={components} remarkPlugins={preserveLines ? [remarkGfm, remarkMath, remarkBreaks] : [remarkGfm, remarkMath]}
+    <Markdown skipHtml components={components} remarkPlugins={preserveLines ? [remarkGfm, remarkMath, chatEmphasis, remarkBreaks] : [remarkGfm, remarkMath, chatEmphasis]}
       rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false }]]}>{text}</Markdown>
   </div>;
 }
