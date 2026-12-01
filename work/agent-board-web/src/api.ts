@@ -138,7 +138,7 @@ async function postSessionAction<T>(id: string, body: unknown) {
 }
 
 export const sendSessionMessage = (id: string, body: {
-  requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string;
+  requestId: string; text: string; mode: MessageMode; images?: string[]; files?: { name: string; data: string }[]; model?: string;
 }) => postSessionAction<SessionMessage>(id, body);
 
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>

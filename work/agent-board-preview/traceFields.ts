@@ -35,8 +35,9 @@ function plain(value: string) {
 }
 export function stripContext(value: string) {
   const request = /<USER_REQUEST>\s*([\s\S]*?)<\/USER_REQUEST>/i.exec(value)?.[1];
-  const attachmentRequest = /(?:^|\n)## My request:\s*([\s\S]*)/i.exec(value)?.[1];
-  return (request ?? attachmentRequest ?? value).replace(/<(INSTRUCTIONS|recommended_plugins|environment_context|environment_info|user_info|system-reminder|user-prompt-submit-hook|system_instruction|attachment|attached_files|workspace_context|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+  const body = request ?? value;
+  const attachmentRequest = /(?:^|\n)## My request:\s*([\s\S]*)/i.exec(body)?.[1];
+  return (attachmentRequest ?? body).replace(/<(INSTRUCTIONS|recommended_plugins|environment_context|environment_info|user_info|system-reminder|user-prompt-submit-hook|system_instruction|attachment|attached_files|workspace_context|ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
     .replace(/^(?:# AGENTS\.md instructions|\[Image[^\]]*\]|\[attachment[^\]]*\])\s*$/gim, '')
     .replace(/<\/?image\b[^>]*>/gi, '').replace(/^\s*<user_query>\s*|\s*<\/user_query>\s*$/gi, '').trim();
 }

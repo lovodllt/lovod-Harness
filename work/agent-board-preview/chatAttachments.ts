@@ -3,16 +3,16 @@ import type { ConversationFile } from './types.ts';
 
 const imageName = /\.(?:jpe?g|png|gif|webp|bmp|heic|svg|avif)$/i;
 
-export function chatFileName(value: unknown) {
+export function chatFileName(value: unknown, includeImage = false) {
   const name = typeof value === 'string' ? display(value.split(/[/\\]/).at(-1), 120) : undefined;
-  return name && !imageName.test(name) ? name : undefined;
+  return name && (includeImage || !imageName.test(name)) ? name : undefined;
 }
 
 export function mentionedChatFiles(raw: string) {
   const declared = /^# Files mentioned by the user:\s*\r?\n([\s\S]*?)^## My request:/m.exec(raw)?.[1];
   if (!declared) return [];
-  return [...declared.matchAll(/^## (.+?):\s+.*$/gm)].flatMap(match => {
-    const name = chatFileName(match[1]);
+  return [...declared.matchAll(/^## (.+?):\s+([^\r\n]*)$/gm)].flatMap(match => {
+    const name = chatFileName(match[1], /[/\\]message-attachments[/\\]/.test(match[2]));
     return name ? [{ name }] : [];
   });
 }

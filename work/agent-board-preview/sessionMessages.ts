@@ -5,10 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { antigravityAvailable, antigravityConversation, antigravityWorkspace, startAntigravityMessage } from './antigravitySend.ts';
+import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from './attachmentPolicy.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
 import { queuedMessageDigest, sendNativeCodexMessage, type NativeQueuedMessage } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
+import { fileIntent, readSessionFile, withSessionFiles, type SessionFile } from './sessionFiles.ts';
 import { display, messageDigest } from './traceFields.ts';
 import type { MessageEvidence, Task } from './types.ts';
 
@@ -39,7 +41,7 @@ export class SessionMessageError extends Error {
 }
 
 function readMessage(raw: unknown) {
-  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; model?: unknown } | null;
+  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; files?: unknown; model?: unknown } | null;
   const input = typeof body?.text === 'string' ? body.text.replace(/\r\n?/g, '\n').trim() : '';
   const id = body?.requestId;
   const mode = body?.mode;
@@ -51,9 +53,9 @@ function readMessage(raw: unknown) {
     throw new SessionMessageError('模型设置不正确。', 400);
   }
   const images: string[] = [];
+  let bytes = 0;
   if (body?.images !== undefined) {
     if (!Array.isArray(body.images) || body.images.length > MAX_IMAGES) throw new SessionMessageError('一次最多添加 3 张图片。', 400);
-    let bytes = 0;
     for (const rawImage of body.images) {
       const url = imageDataUrl(rawImage);
       const image = url && decodeImage(url);
@@ -63,13 +65,26 @@ function readMessage(raw: unknown) {
       images.push(url);
     }
   }
-  if ((!input && !images.length) || input.length > maxMessageLength || input.includes('\0')) {
+  const files: SessionFile[] = [];
+  if (body?.files !== undefined) {
+    if (!Array.isArray(body.files) || body.files.length + images.length > MAX_ATTACHMENTS) {
+      throw new SessionMessageError('一次最多添加 3 个附件。', 400);
+    }
+    for (const rawFile of body.files) {
+      const file = readSessionFile(rawFile);
+      if (!file) throw new SessionMessageError('请选择有效的文本、文档或图片文件。', 400);
+      bytes += file.data.length;
+      if (bytes > MAX_ATTACHMENT_BYTES) throw new SessionMessageError('附件总大小最多 8 MiB。', 400);
+      files.push(file);
+    }
+  }
+  if ((!input && !images.length && !files.length) || input.length > maxMessageLength || input.includes('\0')) {
     throw new SessionMessageError('指令和文本附件合计最多 8000 个字符。', 400);
   }
-  const text = input || '请查看附上的图片。';
+  const text = input || (files.length ? '请查看附上的文件。' : '请查看附上的图片。');
   // Keep the saved intent compatible with retries from existing clients.
   const intent = model ? JSON.stringify([mode, null, model]) : mode;
-  return { id: id.toLowerCase(), text, mode, images, model, intent, digest: messageDigest(text, images) };
+  return { id: id.toLowerCase(), text, mode, images, files, model, intent, digest: messageDigest(fileIntent(text, files), images) };
 }
 
 async function sendToCodex(thread: string, text: string, mode: MessageMode, requestId: string, images: string[], options: SendOptions): Promise<SendResult> {
@@ -196,7 +211,7 @@ export function createSessionMessages(
     for (const { item, digest } of entries) {
       let receipt = outstanding.find(row => row.queue_id === item.id || row.id === item.clientUserMessageId);
       if (!receipt && entries.filter(entry => entry.digest === digest).length === 1) {
-        const matches = outstanding.filter(row => !row.queue_id && row.digest === digest);
+        const matches = outstanding.filter(row => !row.queue_id && (row.delivery_digest ?? row.digest) === digest);
         if (matches.length === 1) receipt = matches[0];
       }
       if (receipt && (receipt.queue_id !== item.id || receipt.queue_client_id !== item.clientUserMessageId || receipt.delivery_digest !== digest)) {
@@ -212,6 +227,7 @@ export function createSessionMessages(
     if (!agyId && nativeQueue?.length) linkQueuedReceipts(task.id, nativeQueue);
     const recent = rows(task.id, receiptLimit);
     const canAttachImages = Boolean(!agyId && cap.mode && await localCodexAvailable());
+    const canAttachFiles = Boolean(cap.mode);
     const activeStates = agyId
       ? ['processing', 'completed', 'interrupted', 'unconfirmed']
       : ['queued', 'steered', 'unconfirmed', 'dispatching', 'processing'];
@@ -241,9 +257,9 @@ export function createSessionMessages(
         const turn = row.turn_id && evidence.turns.find(item => item.turnId === row.turn_id);
         if (turn && (!agyId || !agyRunning.has(task.id))) noteEnd.run(turn.outcome, row.id, turn.turnId);
       }
-      return { ...cap, canAttachImages, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
+      return { ...cap, canAttachImages, canAttachFiles, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
     }
-    return { ...cap, canAttachImages, messages: recent.map(row => includeConversationMessage(row, evidence)) };
+    return { ...cap, canAttachImages, canAttachFiles, messages: recent.map(row => includeConversationMessage(row, evidence)) };
   }
 
   async function submit(task: MessageTarget, raw: unknown) {
@@ -273,8 +289,9 @@ export function createSessionMessages(
       throw new SessionMessageError('暂时无法启动这条 Antigravity 会话，请刷新后重试。', 409);
     }
     const preview = splitChatAttachments(body.text);
-    const previewMeta = preview.files.length || body.images.length
-      ? JSON.stringify({ files: preview.files.map(({ name }) => ({ name })), imageCount: body.images.length })
+    const receiptFiles = [...body.files, ...preview.files].map(({ name }) => ({ name }));
+    const previewMeta = receiptFiles.length || body.images.length
+      ? JSON.stringify({ files: receiptFiles, imageCount: body.images.length })
       : null;
     const inserted = db.prepare(`
       INSERT OR IGNORE INTO messages (id, task_id, digest, preview, mode, state, created_at, preview_meta)
@@ -287,10 +304,20 @@ export function createSessionMessages(
     }
     sending.add(body.id);
     try {
+      let deliveryText: string;
+      try {
+        deliveryText = await withSessionFiles(path, body.id, body.text, body.files);
+      } catch {
+        db.prepare("UPDATE messages SET state = 'rejected', detail = ? WHERE id = ?")
+          .run('无法在会话所在设备保存附件。', body.id);
+        return view(find.get(body.id) as Stored);
+      }
+      if (body.files.length) db.prepare('UPDATE messages SET delivery_digest = ? WHERE id = ?')
+        .run(messageDigest(deliveryText, body.images), body.id);
       if (agyId && workspace) {
         agyRunning.add(task.id);
         try {
-          const execution = startAntigravityMessage(agyId, workspace, body.text);
+          const execution = startAntigravityMessage(agyId, workspace, deliveryText);
           const ack = await execution.started;
           db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state = 'dispatching'")
             .run(ack.state, ack.detail ?? null, body.id);
@@ -306,7 +333,7 @@ export function createSessionMessages(
           return view(find.get(body.id) as Stored);
         }
       }
-      const result = await send(thread!, body.text, cap.mode, body.id, body.images, {
+      const result = await send(thread!, deliveryText, cap.mode, body.id, body.images, {
         model: body.model, mayResume: task.status === 'finished' || task.status === 'failed',
       });
       db.prepare('UPDATE messages SET state = ?, detail = ?, queue_id = ? WHERE id = ? AND state = \'dispatching\'')

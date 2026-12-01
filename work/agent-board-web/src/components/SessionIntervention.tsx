@@ -4,11 +4,11 @@ import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessi
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
 import { duration, TOOL_META } from "../format";
-import type { ConversationEntry, MessageMode, SessionMessage, Task } from "../types";
+import type { ConversationEntry, SessionMessage, Task } from "../types";
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
 import { SessionQuestion } from "./SessionQuestion";
-import { draftMessage, MAX_ATTACHMENTS, MAX_DRAFT_LENGTH, MAX_IMAGE_BYTES, readDraftAttachment, TEXT_FILES, type DraftAttachment } from "./chatDraft";
+import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
 const receiptLabels: Record<SessionMessage["state"], string> = {
   sending: "发送中", queued: "已排队", steered: "已插队", processing: "处理中", completed: "已完成",
@@ -17,7 +17,7 @@ const receiptLabels: Record<SessionMessage["state"], string> = {
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const ChatMarkdown = lazy(() => import("./ChatMarkdown"));
 const LOCAL_RECEIPTS = 20;
-type OutgoingRequest = { requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string };
+type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
 const ChatText = memo(function ChatText({ text, role }: Pick<ConversationEntry, "text" | "role">) {
   if (!text) return null;
   return <Suspense fallback={<div className="chat-text chat-plain">{text}</div>}>
@@ -132,6 +132,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const log = useRef<HTMLOListElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
+  const pickerSettledAt = useRef(0);
   const attaching = useRef(false);
   const composing = useRef(false);
   const follow = useRef(true);
@@ -199,18 +200,22 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const pickedModel = model === controls?.model ? "" : model;
   const pendingModel = controls?.modelOnSend ? pickedModel : "";
   const canAttachImages = history.data?.canAttachImages ?? false;
+  const canAttachFiles = history.data?.canAttachFiles ?? false;
   const outgoingText = draftMessage(draft, attachments);
   const outgoingImages = attachments.flatMap(file => file.kind === "image" ? [file.dataUrl] : []);
+  const outgoingFiles = attachments.flatMap(file => file.kind === "file" ? [{ name: file.name, data: file.data }] : []);
   const textTooLong = outgoingText.length > MAX_DRAFT_LENGTH;
   const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
+  const filesUnavailable = outgoingFiles.length > 0 && !canAttachFiles;
   const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
-    ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined);
+    ?? (imagesUnavailable ? "当前无法发送图片，请移除附件或重连 Codex 服务。" : undefined)
+    ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined);
   const composerPlaceholder = mode ? "给当前会话发消息…" : history.data?.reason ?? "正在读取会话…";
-  const canSubmit = !!mode && (!!outgoingText || outgoingImages.length > 0)
-    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable
+  const canSubmit = !!mode && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
+    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable
     && (!pendingModel || !!controls?.canChangeModel) && !(ANDROID && voiceState);
   const canDictate = !!mode && !!voiceInput?.enabled && voiceInput.available;
   const micLabel = ANDROID && voiceState ? "结束听写" : canDictate ? "系统听写" : "语音输入设置";
@@ -368,9 +373,9 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     try {
       for (const file of files) {
         if (next.length >= MAX_ATTACHMENTS) throw new Error("一次最多添加 3 个附件。");
-        const attachment = await readDraftAttachment(file, canAttachImages);
-        const imageBytes = [...next, attachment].reduce((bytes, entry) => bytes + (entry.kind === "image" ? entry.size : 0), 0);
-        if (imageBytes > MAX_IMAGE_BYTES) throw new Error("图片总大小最多 8 MiB。");
+        const attachment = await readDraftAttachment(file, canAttachImages, canAttachFiles);
+        const binaryBytes = [...next, attachment].reduce((bytes, entry) => bytes + (entry.kind === "text" ? 0 : entry.size), 0);
+        if (binaryBytes > MAX_ATTACHMENT_BYTES) throw new Error("附件总大小最多 8 MiB。");
         next.push(attachment);
       }
     } catch (err) {
@@ -391,9 +396,10 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     if (!mode || !canSubmit || sending.current) return;
     const body = pending.current ?? {
       requestId: crypto.randomUUID(), text: outgoingText, mode, images: outgoingImages,
+      files: outgoingFiles.length ? outgoingFiles : undefined,
       model: pendingModel || undefined,
     };
-    const files = attachments.flatMap(file => file.kind === "text" ? [{ name: file.name, text: file.text }] : []);
+    const files = attachments.flatMap(file => file.kind === "image" ? [] : [{ name: file.name, text: file.kind === "text" ? file.text : undefined }]);
     const optimistic: SessionMessage = { id: body.requestId, text: draft.trim(), images: body.images, files, at: Date.now(), state: "sending" };
     sending.current = true;
     setBusy(true);
@@ -442,8 +448,13 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
         <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
       </button>
       <dialog className="chat-window" ref={dialog} aria-labelledby={titleId} onCancel={event => {
+        // The file input dispatches its own bubbling cancel event.
+        if (event.target !== event.currentTarget) {
+          if (event.target === filePicker.current) pickerSettledAt.current = Date.now();
+          return;
+        }
         event.preventDefault();
-        setOpen(false);
+        if (Date.now() - pickerSettledAt.current > 300) setOpen(false);
       }} onClose={event => {
         if (!event.currentTarget.open) setOpen(false);
       }}>
@@ -529,12 +540,13 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                       if (canSubmit && !event.repeat) event.currentTarget.form?.requestSubmit();
                     }} />
                   <div className="chat-composer-actions">
-                    <input ref={filePicker} hidden type="file" multiple accept={canAttachImages ? `image/png,image/jpeg,image/gif,image/webp,${TEXT_FILES}` : TEXT_FILES}
+                    <input ref={filePicker} hidden type="file" multiple accept={attachmentAccept(canAttachImages, canAttachFiles)}
                       onChange={event => {
+                        pickerSettledAt.current = Date.now();
                         void addFiles(Array.from(event.currentTarget.files ?? []));
                         event.currentTarget.value = "";
                       }} />
-                    <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
+                    <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
                       disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
                     {(canDictate || (ANDROID && !!mode && onVoiceSettings)) && <button type="button" className="chat-attach chat-mic"
                       aria-label={micLabel} title={micLabel}

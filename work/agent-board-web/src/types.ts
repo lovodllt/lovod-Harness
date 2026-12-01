@@ -117,5 +117,5 @@ export type CodexSessionControls = {
 };
 export type SessionMessages = {
   mode?: MessageMode; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
-  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; controls?: CodexSessionControls;
+  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; canAttachFiles?: boolean; controls?: CodexSessionControls;
 };

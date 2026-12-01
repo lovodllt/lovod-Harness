@@ -1,38 +1,47 @@
+import { DOCUMENT_FILES, IMAGE_FILES, isTextAttachment, MAX_ATTACHMENT_BYTES, TEXT_FILES, uploadFileName } from "../../../agent-board-preview/attachmentPolicy";
+
 export const MAX_DRAFT_LENGTH = 8000;
-export const MAX_ATTACHMENTS = 3;
-export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+export { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from "../../../agent-board-preview/attachmentPolicy";
 const imageTypes: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
-const textExtensions = /\.(txt|md|csv|tsv|jsonl?|jsx?|tsx?|py|cc|cpp|c|h|hpp|ya?ml|log|sh|html?|css|toml|xml|sql|rs|go|java|ini|diff|patch)$/i;
-export const TEXT_FILES = "text/*,.md,.csv,.json,.jsonl,.ts,.tsx,.js,.jsx,.py,.c,.cpp,.h,.hpp,.yml,.yaml,.log,.sh,.toml,.sql,.rs,.go,.diff,.patch";
+export const attachmentAccept = (images: boolean, files: boolean) => [
+  TEXT_FILES, files && DOCUMENT_FILES, (images || files) && IMAGE_FILES,
+].filter(Boolean).join(",");
 
 export type DraftAttachment = { id: string; name: string; size: number } & (
-  { kind: "image"; dataUrl: string } | { kind: "text"; text: string }
+  { kind: "image"; dataUrl: string } | { kind: "text"; text: string } | { kind: "file"; data: string }
 );
 
 function asDataUrl(file: File, type: string) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("无法读取所选图片。"));
+    reader.onerror = () => reject(new Error("无法读取所选附件。"));
     reader.readAsDataURL(file.slice(0, file.size, type));
   });
 }
 
-export async function readDraftAttachment(file: File, allowImages: boolean): Promise<DraftAttachment> {
+export async function readDraftAttachment(file: File, allowImages: boolean, allowFiles: boolean): Promise<DraftAttachment> {
   const name = (file.name || "剪贴板图片").replace(/[\r\n]/g, " ").slice(0, 120);
   const base = { id: crypto.randomUUID(), name, size: file.size };
   const extension = name.split(".").at(-1)?.toLowerCase() ?? "";
   const imageType = Object.values(imageTypes).includes(file.type) ? file.type : imageTypes[extension];
-  if (imageType) {
-    if (!allowImages) throw new Error("图片发送需要本机 Codex 服务正在运行。");
-    if (!file.size || file.size > MAX_IMAGE_BYTES) throw new Error("请选择小于 8 MiB 的有效图片。");
+  if (imageType && allowImages) {
+    if (!file.size || file.size > MAX_ATTACHMENT_BYTES) throw new Error("请选择不超过 8 MiB 的有效图片。");
     try {
       const bitmap = await createImageBitmap(file);
       bitmap.close();
     } catch { throw new Error("浏览器无法打开这张图片。"); }
     return { ...base, kind: "image", dataUrl: await asDataUrl(file, imageType) };
   }
-  if (!file.type.startsWith("text/") && !textExtensions.test(name)) throw new Error("请选择图片或文本、代码文件。");
+  const uploadName = uploadFileName(file.name);
+  if (allowFiles && uploadName) {
+    if (!file.size || file.size > MAX_ATTACHMENT_BYTES) throw new Error("请选择不超过 8 MiB 的非空附件。");
+    const url = await asDataUrl(file, "application/octet-stream");
+    return { ...base, name: uploadName, kind: "file", data: url.slice(url.indexOf(",") + 1) };
+  }
+  if (imageType) throw new Error("当前会话无法发送图片。");
+  if (!file.type.startsWith("text/") && !isTextAttachment(name)) throw new Error(
+    allowFiles ? "请选择支持的图片、文档或文本文件。" : "当前会话支持 UTF-8 文本附件。");
   if (file.size > MAX_DRAFT_LENGTH * 4) throw new Error("此文本文件超过单条消息长度限制。");
   const text = await file.text();
   if (!text.trim() || text.includes("\0") || text.includes("\uFFFD")) throw new Error("请选择 UTF-8 编码的文本文件。");

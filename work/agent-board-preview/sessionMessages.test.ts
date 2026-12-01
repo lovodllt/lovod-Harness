@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -85,6 +85,47 @@ test('queued preview keeps attachment names and text together on an existing dat
     assert.deepEqual(queued, { ...result, conversationMessageId: undefined });
   } finally {
     reopened.close();
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an uploaded document reaches the conversation device and preserves its receipt', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-message-files-'));
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  const requestId = randomUUID();
+  const name = '资料.pdf';
+  const content = Buffer.from('%PDF-1.7\nfixture\n');
+  let delivered = '';
+  let count = 0;
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async (_id, text) => {
+    delivered = text;
+    count++;
+    const stored = join(dir, 'message-attachments', requestId, '1', name);
+    assert.deepEqual(await readFile(stored), content);
+    assert.ok(text.includes(`## ${name}: ${stored}`));
+    return { state: 'queued' };
+  }, async () => true);
+  try {
+    const body = { requestId, mode: 'queue', text: '', files: [{ name, data: content.toString('base64') }] };
+    const [sent, retried] = await Promise.all([messages.submit(task, body), messages.submit(task, body)]);
+    assert.equal(sent.id, retried.id);
+    assert.equal(count, 1);
+    assert.deepEqual(sent.files, [{ name }]);
+    const native = parseAntigravity(JSON.stringify({
+      step_index: 1, type: 'USER_INPUT', created_at: new Date(sent.at).toISOString(),
+      content: `<USER_REQUEST>\n${delivered}\n</USER_REQUEST>`,
+    }));
+    assert.deepEqual(native.conversation?.[0].files, [{ name }]);
+    assert.equal(native.conversation?.[0].text, '请查看附上的文件。');
+    const marked = (await messages.list(task, {
+      inputs: [{ digest: messageDigest(delivered), at: sent.at + 1, turnId: 'turn', messageId: 'user-file' }], turns: [],
+    })).messages[0];
+    assert.equal(marked.conversationMessageId, 'user-file');
+    assert.equal(marked.state, 'processing');
+    await assert.rejects(messages.submit(task, { ...body, files: [{ name, data: 'YQ==' }] }), { status: 409 });
+    await assert.rejects(messages.submit(task, { ...body, requestId: randomUUID(), files: [{ name: '../资料.pdf', data: 'YQ==' }] }), { status: 400 });
+  } finally {
     messages.close();
     await rm(dir, { recursive: true, force: true });
   }
