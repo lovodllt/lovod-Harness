@@ -3,6 +3,7 @@ import { access, readFile, rename, writeFile } from 'node:fs/promises';
 import { release } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
 const bus = 'com.canonical.Myna.Dictation';
@@ -14,12 +15,15 @@ export function desktopDictation(stateDirectory, { platform = process.platform, 
   let enabled = false;
   const loaded = readFile(preference, 'utf8').then(value => { enabled = JSON.parse(value).enabled === true; }).catch(() => {});
   const powershell = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const windowsHelper = fileURLToPath(new URL('./windows-dictation.exe', import.meta.url));
+  const windowsLauncher = platform === 'win32' && Number(osRelease.split('.')[2]) >= 22000
+    ? access(windowsHelper).then(() => windowsHelper, () => access(powershell).then(() => powershell, () => undefined))
+    : undefined;
 
   async function status() {
     await loaded;
     if (platform === 'win32') {
-      const supported = Number(osRelease.split('.')[2]) >= 22000 && await access(powershell).then(() => true, () => false);
-      return { provider: 'windows', available: supported, enabled };
+      return { provider: 'windows', available: !!(await windowsLauncher), enabled };
     }
     if (platform === 'linux') {
       const available = await command('gdbus', ['call', '--session', '--dest', 'org.freedesktop.DBus',
@@ -50,10 +54,22 @@ export function desktopDictation(stateDirectory, { platform = process.platform, 
         return {};
       }
       const handle = nativeHandle.length === 8 ? nativeHandle.readBigUInt64LE() : BigInt(nativeHandle.readUInt32LE());
-      const script = await readFile(new URL('./windows-dictation.ps1', import.meta.url), 'utf8');
-      await command(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-        ...options, env: { ...process.env, LOOKOUT_DICTATION_HWND: handle.toString() },
-      }).catch(() => { throw new Error('无法开启 Windows 听写。请聚焦消息框后手动按 Win + H。'); });
+      try {
+        if (await windowsLauncher === windowsHelper) {
+          await command(windowsHelper, [handle.toString()], options);
+        } else {
+          const script = await readFile(new URL('./windows-dictation.ps1', import.meta.url), 'utf8');
+          await command(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+            ...options, env: {
+              ...process.env,
+              LOOKOUT_DICTATION_SOURCE: fileURLToPath(new URL('./windows-dictation.cs', import.meta.url)),
+              LOOKOUT_DICTATION_HWND: handle.toString(),
+            },
+          });
+        }
+      } catch {
+        throw new Error('无法开启 Windows 听写。请聚焦消息框后手动按 Win + H。');
+      }
       return {};
     },
   };

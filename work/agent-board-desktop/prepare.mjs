@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { cp, mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -27,10 +28,17 @@ await build({
   logLevel: 'warning',
 });
 await Promise.all([
-  ...['package.json', 'main.mjs', 'desktopBoard.mjs', 'dictation.mjs', 'dictation-preload.cjs', 'windows-dictation.ps1',
+  ...['package.json', 'main.mjs', 'desktopBoard.mjs', 'dictation.mjs', 'dictation-preload.cjs', 'windows-dictation.cs', 'windows-dictation.ps1',
     'sync-preload.cjs', 'sync.html', 'sync.css', 'sync.js'].map(name => cp(join(desktop, name), join(destination, name))),
   cp(join(web, 'public/board-192.png'), join(destination, 'board-192.png')),
   cp(join(web, 'dist'), join(destination, 'work/agent-board-web/dist'), { recursive: true }),
   cp(join(backend, 'node_modules/ws'), join(workers, 'node_modules/ws'), { recursive: true }),
   cp(join(root, 'work/agent-lookout/LICENSE'), join(destination, 'AGENT-LOOKOUT-LICENSE')),
 ]);
+
+if (process.platform === 'win32') {
+  const output = join(destination, 'windows-dictation.exe');
+  const compiler = join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  execFileSync(compiler, ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', `/out:${output}`,
+    join(desktop, 'windows-dictation.cs')], { stdio: 'inherit', windowsHide: true });
+}
