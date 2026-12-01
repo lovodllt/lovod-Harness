@@ -494,6 +494,7 @@ export function parseCodex(raw: string, truncated = false): Activity {
 
 export function parseAntigravity(raw: string, truncated = false): Activity {
   const board = activity('full', truncated);
+  const inputEvidence: NonNullable<Activity['messageEvidence']> = [];
   const pending: { id: string; index: number; at: number }[] = [];
   const newest = new Map<number, Wire>();
   let tokens = { input: 0, output: 0 };
@@ -511,7 +512,10 @@ export function parseAntigravity(raw: string, truncated = false): Activity {
       pending.length = 0;
       tokens = { input: 0, output: 0 };
       board.start(String(index), at);
-      board.message(`user:${index}`, 'user', at, text);
+      const messageId = board.message(`user:${index}`, 'user', at, text);
+      // Antigravity wraps the submitted body and appends metadata to USER_INPUT.
+      const submittedText = /^<USER_REQUEST>([\s\S]*)<\/USER_REQUEST>(?=\s*(?:<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>|$))/.exec(text)?.[1] ?? text;
+      if (messageId && submittedText) inputEvidence.push({ digest: messageDigest(submittedText), at, turnId: String(index), messageId });
     } else if (row.type === 'PLANNER_RESPONSE') {
       pending.length = 0;
       const calls = arr(row.tool_calls);
@@ -556,6 +560,7 @@ export function parseAntigravity(raw: string, truncated = false): Activity {
     }
   }
   const result = board.result();
+  result.messageEvidence = inputEvidence.slice(-100);
   if (!recognizable && result.depth === 'full') result.depth = 'partial';
   return result;
 }

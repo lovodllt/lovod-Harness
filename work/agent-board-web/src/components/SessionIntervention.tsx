@@ -122,7 +122,8 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
   const [error, setError] = useState("");
   const pending = useRef<OutgoingRequest>(undefined);
   const sending = useRef(false);
-  const canConnect = connected && task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface);
+  const antigravityCli = task.tool === "gemini" && task.surface === "Antigravity CLI";
+  const canConnect = connected && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
   const history = useSessionMessages(open ? task.id : null);
   const messages = history.data?.messages ?? [];
   const conversation = history.data?.conversation ?? [];
@@ -138,7 +139,8 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
   for (const receipt of receipts) {
     if (receipt.conversationMessageId && conversationIds.has(receipt.conversationMessageId)) {
       attached.set(receipt.conversationMessageId, receipt);
-    } else if ((receipt.state === "queued" && history.data?.queue === undefined) || receipt.state === "steered" || receipt.state === "sending" || receipt.state === "unconfirmed") {
+    } else if ((receipt.state === "queued" && history.data?.queue === undefined) || receipt.state === "steered"
+      || receipt.state === "sending" || receipt.state === "unconfirmed" || (antigravityCli && receipt.state === "processing")) {
       waiting.push(receipt);
     }
   }

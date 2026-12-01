@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { antigravityAvailable, antigravityConversation, antigravityWorkspace, startAntigravityMessage } from './antigravitySend.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
 import { CodexControlError, describeQueuedMessage, mutateCodexQueue, sendNativeCodexMessage, type NativeQueuedMessage, type QueueAction } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
@@ -23,7 +24,7 @@ export type MessageMode = 'queue' | 'resume' | 'steer';
 export type MessageOutcome = 'completed' | 'interrupted';
 export type MessageTurn = { turnId: string; outcome: MessageOutcome };
 export type MessageEvents = { inputs: MessageEvidence[]; turns: MessageTurn[] };
-type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status'>;
+type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status' | 'cwd'>;
 type SendResult = { state: 'queued' | 'steered' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string };
 type SendOptions = { turnId?: string; model?: string; mayResume: boolean };
 type Stored = {
@@ -103,7 +104,9 @@ export function createSessionMessages(
 ) {
   let store: DatabaseSync | undefined;
   let cli: { expires: number; check: Promise<boolean> } | undefined;
+  let agyCli: { expires: number; check: Promise<boolean> } | undefined;
   const sending = new Set<string>();
+  const agyRunning = new Set<string>();
   const queueMutations = new Set<string>();
 
   function database() {
@@ -139,6 +142,20 @@ export function createSessionMessages(
   }
 
   async function capability(task: MessageTarget) {
+    const agyId = antigravityConversation(task);
+    if (agyId) {
+      if (agyRunning.has(task.id) || task.status === 'working' || task.status === 'needs-you') {
+        return { reason: 'Antigravity CLI 正在处理本轮，请等它空闲后发送。' } as const;
+      }
+      if (task.status === 'unknown') return { reason: '暂时无法确认 Antigravity 会话状态。' } as const;
+      if (!agyCli || agyCli.expires < Date.now()) agyCli = { expires: Date.now() + 30_000, check: antigravityAvailable() };
+      if (!await agyCli.check) return { reason: '本机没有可恢复会话的 Antigravity CLI。' } as const;
+      if (!await antigravityWorkspace(task, agyId)) return { reason: '未能确认原会话的工作目录，请先在 CLI 打开该会话。' } as const;
+      return { mode: 'resume' as const };
+    }
+    if (task.tool === 'gemini' && task.surface === 'Antigravity 桌面端') {
+      return { reason: '可在看板查看对话。发送消息请在原 Antigravity 桌面会话中操作。' } as const;
+    }
     if (!taskIdPattern.test(task.id) || task.tool !== 'codex' || !['CLI', '桌面端'].includes(task.surface)) {
       return { reason: '当前会话仅支持查看。' } as const;
     }
@@ -192,25 +209,39 @@ export function createSessionMessages(
 
   async function list(task: MessageTarget, evidence?: MessageEvents, nativeQueue?: NativeQueuedMessage[]) {
     const cap = await capability(task);
-    if (task.tool !== 'codex' || !taskIdPattern.test(task.id)) return { ...cap, messages: [] };
-    const queue = nativeQueue && syncedQueue(task.id, nativeQueue);
+    const agyId = antigravityConversation(task);
+    if (!agyId && (task.tool !== 'codex' || !taskIdPattern.test(task.id))) return { ...cap, messages: [] };
+    const queue = !agyId && nativeQueue ? syncedQueue(task.id, nativeQueue) : undefined;
     const recent = rows(task.id, receiptLimit);
-    const canAttachImages = Boolean(cap.mode && await localCodexAvailable());
-    if (evidence && recent.some(row => ['queued', 'steered', 'unconfirmed', 'dispatching', 'processing'].includes(row.state))) {
+    const canAttachImages = Boolean(!agyId && cap.mode && await localCodexAvailable());
+    const activeStates = agyId
+      ? ['processing', 'completed', 'interrupted', 'unconfirmed']
+      : ['queued', 'steered', 'unconfirmed', 'dispatching', 'processing'];
+    if (evidence && recent.some(row => activeStates.includes(row.state))) {
       const noteInput = database().prepare(`
-        UPDATE messages SET state = 'processing', detail = NULL, turn_id = ?
-        WHERE id = ? AND state IN ('queued', 'steered', 'unconfirmed', 'dispatching') AND turn_id IS NULL
+        UPDATE messages SET state = CASE WHEN state IN ('completed', 'interrupted') THEN state ELSE 'processing' END, turn_id = ?
+        WHERE id = ? AND state IN ('queued', 'steered', 'unconfirmed', 'dispatching', 'processing', 'completed', 'interrupted') AND turn_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM messages WHERE task_id = ? AND COALESCE(delivery_digest, digest) = ? AND turn_id = ?)
       `);
       const noteEnd = database().prepare('UPDATE messages SET state = ?, detail = NULL WHERE id = ? AND turn_id = ? AND state = \'processing\'');
       for (const row of recent.reverse()) {
-        if (sending.has(row.id)) continue;
-        const digest = row.delivery_digest ?? row.digest;
-        const input = !row.turn_id && (evidence.inputs.find(item => item.clientId === row.id || item.clientId === row.queue_client_id)
-          ?? evidence.inputs.find(item => item.digest === digest && item.at >= row.created_at));
-        if (input && noteInput.run(input.turnId, row.id, task.id, digest, input.turnId).changes) row.turn_id = input.turnId;
+        if (sending.has(row.id) || !activeStates.includes(row.state)) continue;
+        if (!row.turn_id) {
+          const digest = row.delivery_digest ?? row.digest;
+          const direct = evidence.inputs.find(item => item.clientId === row.id || item.clientId === row.queue_client_id);
+          const candidates = direct ? [direct] : evidence.inputs.filter(item => {
+            // Antigravity records log timestamps to the second; receipts keep milliseconds.
+            const earliest = agyId && item.at % 1000 === 0 ? Math.floor(row.created_at / 1000) * 1000 : row.created_at;
+            return item.digest === digest && item.at >= earliest;
+          });
+          for (const input of candidates) {
+            if (!noteInput.run(input.turnId, row.id, task.id, digest, input.turnId).changes) continue;
+            row.turn_id = input.turnId;
+            break;
+          }
+        }
         const turn = row.turn_id && evidence.turns.find(item => item.turnId === row.turn_id);
-        if (turn) noteEnd.run(turn.outcome, row.id, turn.turnId);
+        if (turn && (!agyId || !agyRunning.has(task.id))) noteEnd.run(turn.outcome, row.id, turn.turnId);
       }
       return { ...cap, canAttachImages, queue, messages: rows(task.id, receiptLimit).map(row => includeConversationMessage(row, evidence)) };
     }
@@ -249,8 +280,12 @@ export function createSessionMessages(
 
   async function submit(task: MessageTarget, raw: unknown) {
     const body = readMessage(raw);
-    const thread = taskIdPattern.exec(task.id)?.[1];
-    if (!thread || task.tool !== 'codex') throw new SessionMessageError('当前会话仅支持查看。', 409);
+    const agyId = antigravityConversation(task);
+    const thread = task.tool === 'codex' ? taskIdPattern.exec(task.id)?.[1] : undefined;
+    if (!thread && !agyId) throw new SessionMessageError('当前会话仅支持查看。', 409);
+    if (agyId && (body.mode !== 'resume' || body.model || body.images.length)) {
+      throw new SessionMessageError('Antigravity CLI 当前支持继续原会话发送文字消息。', 400);
+    }
     const db = database();
     const find = db.prepare('SELECT * FROM messages WHERE id = ?');
     const existing = () => {
@@ -265,6 +300,10 @@ export function createSessionMessages(
     if (previous) return previous;
     const cap = await capability(task);
     if (!cap.mode) throw new SessionMessageError(cap.reason, 409);
+    const workspace = agyId ? await antigravityWorkspace(task, agyId) : undefined;
+    if (agyId && (!workspace || agyRunning.has(task.id))) {
+      throw new SessionMessageError('暂时无法启动这条 Antigravity 会话，请刷新后重试。', 409);
+    }
     const preview = splitChatAttachments(body.text);
     const previewMeta = preview.files.length || body.images.length
       ? JSON.stringify({ files: preview.files.map(({ name }) => ({ name })), imageCount: body.images.length })
@@ -280,8 +319,27 @@ export function createSessionMessages(
     }
     sending.add(body.id);
     try {
+      if (agyId && workspace) {
+        agyRunning.add(task.id);
+        try {
+          const execution = startAntigravityMessage(agyId, workspace, body.text);
+          const ack = await execution.started;
+          db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state = 'dispatching'")
+            .run(ack.state, ack.detail ?? null, body.id);
+          void execution.done.then(result => {
+            db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state IN ('processing', 'unconfirmed')")
+              .run(result.state, result.detail ?? null, body.id);
+          }).catch(() => console.error('Could not record Antigravity CLI result')).finally(() => agyRunning.delete(task.id));
+          return view(find.get(body.id) as Stored);
+        } catch {
+          agyRunning.delete(task.id);
+          db.prepare("UPDATE messages SET state = 'rejected', detail = ? WHERE id = ?")
+            .run('暂时无法启动 Antigravity CLI。', body.id);
+          return view(find.get(body.id) as Stored);
+        }
+      }
       const mode = body.mode === 'steer' ? 'steer' : cap.mode === 'queue' ? 'queue' : body.mode;
-      const result = await send(thread, body.text, mode, body.id, body.images, {
+      const result = await send(thread!, body.text, mode, body.id, body.images, {
         turnId: body.turnId, model: body.model, mayResume: task.status === 'finished' || task.status === 'failed',
       });
       db.prepare('UPDATE messages SET state = ?, detail = ?, queue_id = ? WHERE id = ? AND state = \'dispatching\'')
