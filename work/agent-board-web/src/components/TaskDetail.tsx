@@ -6,6 +6,7 @@ import { ago, basename, compactNumber, DEPTH_LABEL, dirname, duration, TOOL_META
 import { StateIcon, StatusPill, ToolMark } from "./ui";
 import { TimelineView } from "./Timeline";
 import { SessionIntervention } from "./SessionIntervention";
+import type { DictationStatus } from "../dictation";
 import type { Live } from "../api";
 import type { UserMessageLimit } from "../sessionPreferences";
 
@@ -139,8 +140,9 @@ function FilesCard({ task }: { task: Task }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected, messageLimit, parentTask, relatedTasks, onSelectRelated }: {
+export function TaskDetail({ task, timeline, now, connected, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated }: {
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; messageLimit: UserMessageLimit;
+  voiceInput?: DictationStatus;
   parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void;
 }) {
   return (
@@ -168,7 +170,7 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, paren
       <div className="detail-body">
         <div className="overview">
           <NowCard task={task} now={now} />
-          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} />
+          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} voiceInput={voiceInput} />
           {relatedTasks.length > 0 && <details className="card related-sessions-card">
             <summary><GitFork size={14} />关联会话 <span>{relatedTasks.length}</span><ChevronRight size={14} className="related-sessions-disclosure" /></summary>
             <ul className="related-sessions">

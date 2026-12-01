@@ -452,6 +452,8 @@ pre, code { font-family: var(--mono); }
 .chat-attach { display: grid; place-items: center; flex: none; border-radius: 6px; width: 31px; height: 31px; }
 .chat-attach:hover:not(:disabled) { background: var(--hover); }
 .chat-attach:disabled { opacity: .5; }
+.chat-mic[aria-pressed="true"] { color: var(--failed); }
+.chat-voice-status { margin: 0; color: var(--text-2); font-size: 12px; }
 .chat-draft-files { display: flex; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0 2px; list-style: none; }
 .chat-draft-files li { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 4px 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .chat-draft-files li span { max-width: 140px; font-size: 12px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -745,6 +747,8 @@ pre, code { font-family: var(--mono); }
 .related-sessions time { margin-left: auto; white-space: nowrap; color: var(--text-3); font-size: 11px; }
 .related-sessions button > svg { flex: none; color: var(--text-3); }
 .session-settings .api-note { margin-top: -5px; }
+.session-voice-toggle { display: flex; align-items: center; gap: 8px; }
+.session-voice-toggle input { margin-inline-start: auto; }
 .chat-earlier { padding: 11px 14px; text-align: center; }
 
 /* Multi-computer board */

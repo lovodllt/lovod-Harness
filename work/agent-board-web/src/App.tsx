@@ -13,6 +13,7 @@ import { SyncDevices } from "./components/SyncDevices";
 import { SessionSettings } from "./components/SessionSettings";
 import { BYTES_PER_KIB, readSessionPreferences, saveSessionPreferences, sessionIsVisible } from "./sessionPreferences";
 import { buildTaskTree, expandedTasks, filterTaskTree, type TaskBranch } from "./taskTree";
+import { dictation, type DictationStatus } from "./dictation";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
 const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus) => boolean }[] = [
@@ -47,6 +48,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [theme, setTheme] = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
+  const [voiceInput, setVoiceInput] = useState<DictationStatus>();
   const [preferences, setPreferences] = useState(readSessionPreferences);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [device, setDevice] = useState("all");
@@ -57,6 +59,18 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("task"));
   const [collapsedBranches, setCollapsedBranches] = useState(() => new Set<string>());
+
+  useEffect(() => {
+    let current = true;
+    void dictation?.status().then(status => {
+      if (current) setVoiceInput(status);
+    }).catch(() => {});
+    return () => { current = false; };
+  }, [sessionSettingsOpen]);
+
+  async function setVoiceEnabled(enabled: boolean) {
+    if (dictation) setVoiceInput(await dictation.setEnabled(enabled));
+  }
   const summary = data?.summarizer;
   const summaryLabel = summary?.mode !== "llm" ? "规则总结" : summary.error
     ? (summary.succeeded ? "AI 总结部分回退" : "AI 总结异常") : "AI 总结";
@@ -241,13 +255,15 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
           <section className="detail-pane">
             {selected && <button type="button" className="mobile-back" onClick={() => setMobileDetail(false)}><ArrowLeft size={16} />任务列表</button>}
             {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
+              voiceInput={voiceInput}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
               connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
         </main>
       )}
       {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
-      {sessionSettingsOpen && <SessionSettings preferences={preferences} onClose={() => setSessionSettingsOpen(false)} onSave={value => {
+      {sessionSettingsOpen && <SessionSettings preferences={preferences} voiceInput={voiceInput}
+        onVoiceToggle={setVoiceEnabled} onClose={() => setSessionSettingsOpen(false)} onSave={value => {
         saveSessionPreferences(value);
         setPreferences(value);
         setSessionSettingsOpen(false);
