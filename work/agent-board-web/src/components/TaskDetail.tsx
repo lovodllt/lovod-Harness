@@ -7,6 +7,7 @@ import { StateIcon, StatusPill, ToolMark } from "./ui";
 import { TimelineView } from "./Timeline";
 import { SessionIntervention } from "./SessionIntervention";
 import type { Live } from "../api";
+import type { UserMessageLimit } from "../sessionPreferences";
 
 function NowCard({ task, now }: { task: Task; now: number }) {
   const cur = task.current;
@@ -138,7 +139,9 @@ function FilesCard({ task }: { task: Task }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected }: { task: Task; timeline: Live<Timeline>; now: number; connected: boolean }) {
+export function TaskDetail({ task, timeline, now, connected, messageLimit }: {
+  task: Task; timeline: Live<Timeline>; now: number; connected: boolean; messageLimit: UserMessageLimit;
+}) {
   return (
     <article className="detail">
       <header className="detail-head">
@@ -159,7 +162,7 @@ export function TaskDetail({ task, timeline, now, connected }: { task: Task; tim
       <div className="detail-body">
         <div className="overview">
           <NowCard task={task} now={now} />
-          <SessionIntervention task={task} connected={connected} />
+          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} />
           <PlanCard task={task} />
           <StatsCard task={task} />
           <FilesCard task={task} />
@@ -172,6 +175,7 @@ export function TaskDetail({ task, timeline, now, connected }: { task: Task; tim
         <TimelineView
           steps={timeline.data?.steps ?? []}
           truncated={timeline.data?.truncated ?? false}
+          limitedByLength={timeline.data?.limitedByLength ?? false}
           loading={timeline.loading}
           now={now}
         />

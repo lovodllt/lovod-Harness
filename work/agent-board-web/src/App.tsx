@@ -10,9 +10,10 @@ import { TaskDetail } from "./components/TaskDetail";
 import { StatusDot } from "./components/ui";
 import { ApiSettings } from "./components/ApiSettings";
 import { SyncDevices } from "./components/SyncDevices";
+import { SessionSettings } from "./components/SessionSettings";
+import { BYTES_PER_KIB, readSessionPreferences, saveSessionPreferences, sessionIsVisible } from "./sessionPreferences";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
-const MAX_HISTORY_AGE_MS = 5 * 60 * 60 * 1000;
 const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus) => boolean }[] = [
   { id: "live", label: "未关闭", match: (s) => s !== "finished" },
   { id: "attention", label: "需关注", match: (s) => s === "needs-you" || s === "failed" },
@@ -44,6 +45,8 @@ export default function App() {
   const now = useNow();
   const [theme, setTheme] = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
+  const [preferences, setPreferences] = useState(readSessionPreferences);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [device, setDevice] = useState("all");
   const [mobileDetail, setMobileDetail] = useState(() => new URLSearchParams(location.search).has("task"));
@@ -61,11 +64,8 @@ export default function App() {
     summary.lastFailure ? `最近一次失败：${summary.lastFailure.message} · ${ago(summary.lastFailure.at, now)}` : summary.error,
   ].filter(Boolean).join("\n") : "规则提炼，未配置 LLM";
 
-  const visible = useMemo(() => (data?.tasks ?? []).filter((task) => {
-    if (task.status === "working" || task.status === "needs-you") return true;
-    const at = task.status === "idle" ? task.statusSince ?? task.updatedAt : task.updatedAt;
-    return at <= 0 || now - at <= MAX_HISTORY_AGE_MS;
-  }), [data, now]);
+  const visible = useMemo(() => (data?.tasks ?? []).filter(task => sessionIsVisible(task, now, preferences.historyDays)),
+    [data, now, preferences.historyDays]);
   const devices = data?.devices;
   const readOnly = data?.readOnly === true;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
@@ -108,7 +108,7 @@ export default function App() {
   }, [filtered, selectedId, settingsOpen]);
 
   const selected: Task | undefined = deviceTasks.find((t) => t.id === selectedId);
-  const timeline = useTimeline(selected?.deviceOnline === false ? null : selected?.id ?? null);
+  const timeline = useTimeline(selected?.deviceOnline === false ? null : selected?.id ?? null, preferences.timelineKiB * BYTES_PER_KIB);
 
   const totals = useMemo(() => {
     const c: Record<TaskStatus, number> = { "needs-you": 0, working: 0, failed: 0, idle: 0, unknown: 0, finished: 0 };
@@ -166,7 +166,8 @@ export default function App() {
       ) : (
         <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
           <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool}
-            onSettings={readOnly ? undefined : () => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"} />
+            onSettings={readOnly ? undefined : () => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"}
+            onSessionSettings={() => setSessionSettingsOpen(true)} />
           <section className="list-pane">
             {devices && <div className="device-filter">
               <Monitor size={15} aria-hidden="true" />
@@ -187,12 +188,17 @@ export default function App() {
           </section>
           <section className="detail-pane">
             {selected && <button type="button" className="mobile-back" onClick={() => setMobileDetail(false)}><ArrowLeft size={16} />任务列表</button>}
-            {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now}
+            {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
               connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
         </main>
       )}
       {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
+      {sessionSettingsOpen && <SessionSettings preferences={preferences} onClose={() => setSessionSettingsOpen(false)} onSave={value => {
+        saveSessionPreferences(value);
+        setPreferences(value);
+        setSessionSettingsOpen(false);
+      }} />}
       {devicesOpen && devices && !readOnly && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
     </div>
   );

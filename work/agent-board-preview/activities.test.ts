@@ -77,8 +77,8 @@ test('recent dialogue starts at the fifth latest user message even when commands
     ];
   }).flat();
   const parsed = parseCodex(jsonl(events));
-  assert.equal(parsed.steps.length, 500);
-  assert.ok(parsed.steps.every(step => step.kind !== 'user'));
+  assert.equal(parsed.steps.filter(step => step.kind === 'command').length, 12 * 520);
+  assert.equal(parsed.steps.filter(step => step.kind === 'user').length, 12);
   assert.equal(parsed.conversation?.filter(message => message.role === 'user').length, 5);
   assert.equal(parsed.conversation?.[0].text, '指令 7');
   assert.equal(parsed.conversation?.at(-1)?.text, longReply);

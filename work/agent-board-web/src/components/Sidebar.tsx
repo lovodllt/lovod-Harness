@@ -1,4 +1,4 @@
-import { Layers, Plug, ChevronRight } from "lucide-react";
+import { Layers, Plug, ChevronRight, Settings2 } from "lucide-react";
 import type { TaskStatus, Tool, ToolId } from "../types";
 import { STATUS_ORDER, STATUS_LABEL } from "../format";
 import { StatusDot, ToolMark } from "./ui";
@@ -8,6 +8,7 @@ type Props = {
   selected: ToolId | "all";
   onSelect: (t: ToolId | "all") => void;
   onSettings?: () => void;
+  onSessionSettings: () => void;
   apiEnabled: boolean;
 };
 
@@ -24,7 +25,7 @@ function StackBar({ counts }: { counts: Record<TaskStatus, number> }) {
   );
 }
 
-export function Sidebar({ tools, selected, onSelect, onSettings, apiEnabled }: Props) {
+export function Sidebar({ tools, selected, onSelect, onSettings, onSessionSettings, apiEnabled }: Props) {
   const all = tools.reduce((acc, t) => {
     for (const s of STATUS_ORDER) acc[s] = (acc[s] ?? 0) + (t.counts[s] ?? 0);
     return acc;
@@ -67,6 +68,11 @@ export function Sidebar({ tools, selected, onSelect, onSettings, apiEnabled }: P
         </span>
         <ChevronRight size={13} className="api-chevron" aria-hidden="true" />
       </button>}
+      <button type="button" className="tool-item api-entry session-settings-entry" aria-label="会话设置" aria-haspopup="dialog" onClick={onSessionSettings}>
+        <span className="toolmark tm-all"><Settings2 size={15} /></span>
+        <span className="tool-body"><span className="tool-name">会话设置</span></span>
+        <ChevronRight size={13} className="api-chevron" aria-hidden="true" />
+      </button>
       <div className="legend">
         {STATUS_ORDER.map((s) => (
           <span key={s}><StatusDot status={s} pulse={false} />{STATUS_LABEL[s]}</span>

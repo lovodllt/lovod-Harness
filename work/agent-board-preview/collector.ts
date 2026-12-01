@@ -12,14 +12,16 @@ import { createHistoryStore } from '../agent-lookout/src/collector/historyStore.
 import { createPoller } from '../agent-lookout/src/collector/poller.ts';
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
 import { rulesHeadline } from './activities.ts';
+import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory.ts';
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
-import { sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
+import { HISTORY_AVAILABLE_MS, sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
 import { rulesStage } from './taskStage.ts';
 import { display } from './traceFields.ts';
 import { detectedTools } from './tools.ts';
+import { DEFAULT_TIMELINE_BYTES, limitTimeline } from './timelineBudget.ts';
 import { newStats, type Activity, type Snapshot, type Task, type ToolId, type TaskStatus, type Waiting } from './types.ts';
 
 const env = { ...process.env, AGENT_LOOKOUT_CLAUDE_FEED: 'off', AGENT_LOOKOUT_WAITING_TEXT: 'off', AGENT_LOOKOUT_LAST_MESSAGE: 'off', AGENT_LOOKOUT_ANSWER: 'off', AGENT_LOOKOUT_STOP: 'off' };
@@ -63,17 +65,17 @@ function asTask(session: Session, parsed?: Activity): Task {
 }
 async function refresh() {
   try {
-    const [{ sessions: upstream }, installed] = await Promise.all([poller.pollOnce(), detectedTools()]);
-    const discovered = await logs.supplement(upstream);
+    const [{ sessions: observedSessions }, installed] = await Promise.all([poller.pollOnce(), detectedTools()]);
+    const discovered = await logs.supplement(observedSessions);
     const now = Date.now();
     const detected = new Set(installed.keys());
-    for (const session of upstream) {
+    for (const session of discovered) {
       const tool = provider[session.source];
       if (tool && sessionShowsToolInUse(session, now)) detected.add(tool);
     }
-    const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, updated(session), now))
+    const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, updated(session), now, HISTORY_AVAILABLE_MS))
       .sort((left, right) => updated(right) - updated(left));
-    const detailIds = new Set(all.slice(0, 15).map(session => session.id));
+    const detailIds = new Set(all.filter(session => visibleSession(session.status, updated(session), now)).slice(0, 15).map(session => session.id));
     const list = [...all].sort((left, right) => {
       const active = (session: Session) => Number(session.status === 'working' || session.status === 'needs-you');
       return active(right) - active(left) || updated(right) - updated(left);
@@ -83,7 +85,7 @@ async function refresh() {
       const parsed = detailIds.has(session.id) ? await logs.read(session).catch(() => undefined) : undefined;
       return { task: asTask(session, parsed), parsed };
     }));
-    const visible = observed.filter(({ task }) => visibleSession(task.status, task.status === 'idle' ? task.statusSince ?? task.updatedAt : task.updatedAt, now));
+    const visible = observed.filter(({ task }) => visibleSession(task.status, task.status === 'idle' ? task.statusSince ?? task.updatedAt : task.updatedAt, now, HISTORY_AVAILABLE_MS));
     activeSummarizer.retain(new Set(visible.map(({ task }) => task.id)));
     const decorated = visible.map(({ task, parsed }) => activeSummarizer.decorate(task, parsed));
     decorated.sort((left, right) => statuses.indexOf(left.status) - statuses.indexOf(right.status) || right.updatedAt - left.updatedAt);
@@ -103,7 +105,7 @@ async function refresh() {
   } catch (error) { console.error('Collection failed:', error); if (!sessions.size) parentPort?.postMessage({ kind: 'unavailable' }); }
   setTimeout(refresh, 2200);
 }
-parentPort?.on('message', async ({ kind, config, serial, id, limit }) => {
+parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, before, message, index }) => {
   if (kind === 'configure') {
     summarizer.dispose();
     summarizer = createSummarizer(config);
@@ -114,20 +116,32 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit }) => {
   const session = sessions.get(id);
   if (!session) { send(404, { error: 'not-found' }); return; }
   try {
-    const parsed = await logs.read(session, kind === 'conversation');
+    if (kind === 'chat-image') {
+      const latest = await logs.read(session, CONVERSATION_PAGE_USERS + 1);
+      const found = latest.conversation?.find(entry => entry.id === message)?.images?.[index];
+      const image = found ?? (await logs.read(session, null)).conversation?.find(entry => entry.id === message)?.images?.[index];
+      send(image ? 200 : 404, image);
+      return;
+    }
     if (kind === 'conversation') {
+      const parsed = await logs.read(session, before ? null : limit + 1);
+      const page = conversationPage(parsed.conversation ?? [], limit, before, parsed.conversationClipped);
+      if (!page) { send(409, { error: '对话记录已变化，请重新打开会话窗口。' }); return; }
       send(200, {
-        conversation: parsed.conversation ?? [],
-        conversationClipped: parsed.conversationClipped ?? false,
+        conversation: page.conversation.map(entry => ({ ...entry, images: entry.images?.map(image => image ? 'present' : null) })),
+        previousCursor: page.previousCursor,
+        conversationClipped: parsed.conversationClipped === true && !page.previousCursor,
         inputs: parsed.messageEvidence ?? [],
         turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
           ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
           : []),
-      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'>);
+      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'> & { previousCursor?: string });
       return;
     }
+    const parsed = await logs.read(session);
     const steps = timelineForStatus(resolveTaskStatus(session, parsed).status, parsed.steps);
-    send(200, { id, steps: steps.slice(0, limit), truncated: parsed.truncated || steps.length > limit });
+    const result = limitTimeline(steps, maxBytes ?? DEFAULT_TIMELINE_BYTES);
+    send(200, { id, ...result, truncated: parsed.truncated || result.limitedByLength });
   } catch { send(500, { error: '时间线读取失败' }); }
 });
 void refresh();

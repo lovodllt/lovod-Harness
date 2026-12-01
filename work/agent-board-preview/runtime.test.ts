@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import * as zlib from 'node:zlib';
 import { decodeDshTail } from './logs.ts';
 import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
-import { sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
+import { DAY_MS, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, visibleSession } from './sessionVisibility.ts';
 import { newStats, type Activity, type Task } from './types.ts';
 
 const zstd = zlib as unknown as { zstdCompressSync(data: Buffer, options: object): Buffer; constants: { ZSTD_c_checksumFlag: number } };
@@ -122,18 +122,20 @@ test('one failed summary is reported separately from successful work', async () 
   assert.equal(llm.report().lastFailure?.message, 'HTTP 503');
 });
 
-test('old records in every inactive state expire without hiding active work', () => {
-  const now = 18000001;
+test('inactive records expire after a day by default and can be collected for thirty days', () => {
+  const now = DAY_MS + 1;
   for (const state of ['idle', 'finished', 'unknown', 'failed'] as const) {
     assert.equal(visibleSession(state, 1, now), true);
     assert.equal(visibleSession(state, 1, now + 1), false);
   }
   assert.equal(visibleSession('working', 1, now + 1), true);
   assert.equal(visibleSession('needs-you', 1, now + 1), true);
+  assert.equal(visibleSession('idle', 1, 2 * DAY_MS + 1, HISTORY_AVAILABLE_MS), true);
+  assert.equal(visibleSession('idle', 1, HISTORY_AVAILABLE_MS + 2, HISTORY_AVAILABLE_MS), false);
 });
 
 test('recent active sessions can establish tool presence when the adapter does not report alive', () => {
-  const now = 18000001;
+  const now = DAY_MS + 1;
   const recent = { status: 'working' as const, lastWriteAt: now - 10000, statusSince: null, startedAt: null };
   assert.equal(sessionShowsToolInUse(recent, now), true);
   assert.equal(sessionShowsToolInUse({ ...recent, status: 'needs-you', lastWriteAt: undefined, statusSince: now - 10000 }, now), true);

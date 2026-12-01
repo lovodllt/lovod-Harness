@@ -51,6 +51,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const request = (base: string, path: string, options?: RequestInit) => fetch(base + path, {
     ...options, signal: AbortSignal.timeout(2000),
   });
+  let remote: WebSocket | undefined;
   try {
     let snapshot;
     for (let attempt = 0; attempt < 60 && child.exitCode === null; attempt++) {
@@ -76,7 +77,43 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     }
     const socket = new WebSocket(view.replace('http:', 'ws:') + '/api/sync/agent');
     await assert.rejects(once(socket, 'open'), /Unexpected server response: 404/);
+
+    const pairing = await request(hub, '/api/sync/pair', { method: 'POST', headers: {
+      Origin: hub, 'Content-Type': 'application/json', 'X-Board-Sync': '1',
+    }, body: '{}' });
+    assert.equal(pairing.status, 200);
+    const { code } = await pairing.json();
+    remote = new WebSocket(hub.replace('http:', 'ws:') + '/api/sync/agent');
+    await once(remote, 'open');
+    const welcomed = once(remote, 'message');
+    remote.send(JSON.stringify({ type: 'hello', code, name: 'Legacy collector' }));
+    const [welcomeRaw] = await welcomed;
+    const { id: registeredId } = JSON.parse(String(welcomeRaw));
+    const legacySteps = Array.from({ length: 100 }, (_, index) => ({
+      id: String(index), at: Date.now(), title: '运行命令', state: 'done', kind: 'command', output: '输出'.repeat(70),
+    }));
+    remote.on('message', raw => {
+      const message = JSON.parse(String(raw));
+      if (message.type !== 'request') return;
+      remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: 200, type: 'application/json',
+        body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false })).toString('base64'),
+      } }));
+    });
+    remote.send(JSON.stringify({ type: 'snapshot', snapshot: { tasks: [task], tools: [], summarizer: { mode: 'rules' } } }));
+    const remoteId = registeredId + '|' + task.id;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const data = await (await request(hub, '/api/v2/snapshot')).json();
+      if (data.tasks.some((entry: { id: string }) => entry.id === remoteId)) break;
+      await delay(30);
+    }
+    const limited = await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline?maxBytes=16384');
+    assert.equal(limited.status, 200);
+    const result = await limited.json();
+    assert.equal(result.limitedByLength, true);
+    assert.equal(result.steps[0].id, legacySteps[0].id);
+    assert.ok(Buffer.byteLength(JSON.stringify(result.steps)) <= 16384);
   } finally {
+    remote?.terminate();
     if (child.exitCode === null && child.signalCode === null) {
       const stopped = once(child, 'exit');
       child.kill();

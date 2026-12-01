@@ -81,7 +81,7 @@ export type Snapshot = {
 };
 export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number };
 
-export type Timeline = { id: string; steps: Step[]; truncated: boolean };
+export type Timeline = { id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean };
 
 export type MessageMode = "queue" | "resume" | "steer";
 export type ConversationFile = { name: string; text?: string };
@@ -117,6 +117,6 @@ export type CodexSessionControls = {
 };
 export type SessionMessages = {
   mode?: MessageMode; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
-  conversationClipped?: boolean; canAttachImages?: boolean; controls?: CodexSessionControls; queue?: QueuedMessage[];
+  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; controls?: CodexSessionControls; queue?: QueuedMessage[];
 };
 export type QueuedMessage = { id: string; text: string; revision: string; files: string[]; images: number; editable: boolean };

@@ -4,13 +4,19 @@ import { basename, dirname, join, resolve } from 'node:path';
 import * as zlib from 'node:zlib';
 import { nodeIo, type ReadOnlyIo } from '../agent-lookout/src/collector/files/readOnlyIo.ts';
 import { appHomeFor } from '../agent-lookout/src/collector/adapters/antigravity/app/index.ts';
-import { threadIdOfRollout } from '../agent-lookout/src/collector/adapters/codex/rollouts.ts';
+import { CODEX_HOME_ENV, CODEX_OWN_HOME_ENV } from '../agent-lookout/src/collector/adapters/codex/index.ts';
+import { createRolloutFinder, threadIdOfRollout } from '../agent-lookout/src/collector/adapters/codex/rollouts.ts';
+import { createSessionIndexReader } from '../agent-lookout/src/collector/adapters/codex/sessionIndex.ts';
+import { isCodexSessionSource, mapCodexSurface } from '../agent-lookout/src/core/mapping/codexMapping.ts';
 import { deepseekHarnessSessionsDirFor } from '../agent-lookout/src/collector/adapters/deepseek-harness/home.ts';
 import { frameAt, FRAME_TEXT_MAX, zstdOf } from '../agent-lookout/src/collector/adapters/deepseek-harness/zstdFrames.ts';
 import { sessionIdOf } from '../agent-lookout/src/collector/adapters/deepseek-harness/toSession.ts';
 import { geminiCliSessionId } from '../agent-lookout/src/collector/adapters/gemini-cli/toSession.ts';
+import { geminiCliFolder, geminiCliSeatbeltFolder } from '../agent-lookout/src/collector/adapters/gemini-cli/index.ts';
 import type { Session, SourceId } from '../agent-lookout/src/core/sessions/session.ts';
-import { CONVERSATION_USER_LIMIT, parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
+import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
+import { readConversationLog } from './conversationHistory.ts';
+import { HISTORY_AVAILABLE_MS } from './sessionVisibility.ts';
 import { display, stripContext, time } from './traceFields.ts';
 import { newStats, type Activity } from './types.ts';
 
@@ -62,10 +68,17 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
   const desktopOrigins = new Map<string, Promise<boolean>>();
   const geminiByPath = new Map<string, { ino: number; id: string }>();
   const cache = new Map<string, Cached>();
-  const headers = new Map<string, Promise<Session>>();
+  const headers = new Map<string, Promise<Session | undefined>>();
   const home = homedir();
   const appBrain = join(appHomeFor(env, home), 'brain');
   const cliBrain = join(resolve(env.AGENT_LOOKOUT_ANTIGRAVITY_HOME?.trim() || join(home, '.gemini', 'antigravity-cli')), 'brain');
+  const codexHome = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || join(home, '.codex'));
+  const codexIndex = createSessionIndexReader(join(codexHome, 'session_index.jsonl'), nodeIo);
+  const rollouts = createRolloutFinder({ sessionsDir: join(codexHome, 'sessions'), io: {
+    ...nodeIo, async readdir(path) { return [...new Set((await nodeIo.readdir(path)).map(name => name.replace(/\.jsonl\.zst$/, '.jsonl')))]; },
+  } });
+  const geminiHome = geminiCliFolder(env, home).dir;
+  const seatbeltGeminiHome = geminiCliSeatbeltFolder(env, home);
   const claudeRoot = resolve(env.AGENT_LOOKOUT_CLAUDE_HOME?.trim() || env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude'), 'projects');
   const dshRoot = deepseekHarnessSessionsDirFor(env, home);
   let extras: Extra[] = [];
@@ -120,7 +133,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     return files.get(session.id);
   }
 
-  async function read(session: Session, forConversation = false): Promise<Activity> {
+  async function read(session: Session, conversationUsers?: number | null): Promise<Activity> {
     const parser = parsers[session.source as keyof typeof parsers];
     const path = parser ? await locate(session) : undefined;
     if (!path) return empty();
@@ -130,7 +143,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     });
     if (info?.kind !== 'file') return empty();
     const key = `${path}:${info.ino}:${info.mtimeMs}:${info.size}`;
-    const cacheId = forConversation ? session.id + ':conversation' : session.id;
+    const cacheId = conversationUsers === undefined ? session.id : session.id + ':conversation:' + (conversationUsers ?? 'all');
     const previous = cache.get(cacheId);
     if (previous?.key === key) return previous.result;
     const result = (async () => {
@@ -140,25 +153,35 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
           const offset = Math.max(0, file.info.size - limit);
           const startsAtLine = !offset || (await file.read(offset - 1, 1))[0] === 0x0a;
           const bytes = Buffer.from(await file.read(offset, file.info.size - offset));
-          if (path.endsWith('.zstd')) {
+          if (/\.zst(?:d)?$/.test(path)) {
             const tail = await decodeDshTail(bytes, offset === 0, limit);
-            return { activity: parser!(tail.text, tail.truncated), clipped: tail.truncated };
+            return { activity: parser!(tail.text, tail.truncated, conversationUsers), clipped: tail.truncated };
           }
           const boundary = startsAtLine ? -1 : bytes.indexOf(0x0a);
           const text = !startsAtLine && boundary < 0 ? '' : bytes.subarray(boundary + 1).toString('utf8');
-          return { activity: parser!(text, offset > 0), clipped: offset > 0 };
+          return { activity: parser!(text, offset > 0, conversationUsers), clipped: offset > 0 };
         };
-        let result = await readTail(TAIL_BYTES);
-        if (!forConversation) return result.activity;
-        const hasEnough = () => (result.activity.conversation ?? []).filter(message => message.role === 'user').length >= CONVERSATION_USER_LIMIT;
-        if (result.clipped && !hasEnough()) {
-          result = await readTail(CONVERSATION_TAIL_BYTES);
+        if (conversationUsers === null) {
+          const result = await readConversationLog(file, session.source, /\.zst(?:d)?$/.test(path));
+          return { ...parser!(result.text, result.clipped, null), conversationClipped: result.clipped };
         }
-        return { ...result.activity, conversationClipped: result.clipped && !hasEnough() };
+        let result = await readTail(TAIL_BYTES);
+        if (conversationUsers === undefined) return result.activity;
+        const hasEnough = () => (result.activity.conversation ?? []).filter(message => message.role === 'user').length >= conversationUsers;
+        if (result.clipped && !hasEnough()) result = await readTail(CONVERSATION_TAIL_BYTES);
+        if (result.clipped && !hasEnough()) {
+          const full = await readConversationLog(file, session.source, /\.zst(?:d)?$/.test(path));
+          result = { activity: parser!(full.text, full.clipped, conversationUsers), clipped: full.clipped };
+        }
+        return { ...result.activity, conversationClipped: result.clipped };
       } finally { await file.close(); }
     })();
     cache.delete(cacheId);
     cache.set(cacheId, { key, result });
+    if (conversationUsers === null) {
+      const full = [...cache.keys()].filter(id => id.endsWith(':conversation:all'));
+      for (const id of full.slice(0, -2)) cache.delete(id);
+    }
     while (cache.size > 65) cache.delete(cache.keys().next().value!);
     try { return await result; } catch (error) { if (cache.get(cacheId)?.result === result) cache.delete(cacheId); throw error; }
   }
@@ -172,9 +195,49 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
   }
   async function scan() {
     const entries: Extra[] = [];
-    for (const id of (await dirs(appBrain, 600)).filter(name => UUID.test(name))) {
-      const entry = await info(join(appBrain, id, '.system_generated', 'logs', 'transcript.jsonl'), 'antigravity-app', `antigravity-app:${id}`);
-      if (entry) entries.push(entry);
+    const now = Date.now();
+    const cutoff = now - HISTORY_AVAILABLE_MS;
+    const recentRollouts = await rollouts.all(now);
+    for (let start = 0; start < recentRollouts.length; start += 40) {
+      const batch = await Promise.all(recentRollouts.slice(start, start + 40).map(({ path, threadId }) =>
+        info(path, 'codex', `codex:${threadId}`).then(entry => entry ?? info(path + '.zst', 'codex', `codex:${threadId}`))));
+      const recent = batch.filter((entry): entry is Extra => !!entry && entry.updatedAt >= cutoff);
+      await Promise.all(recent.filter(entry => entry.path.endsWith('.jsonl')).map(entry =>
+        codexAttachments.inspect(entry.path, entry.id.slice('codex:'.length))));
+      entries.push(...recent);
+    }
+    for (const [source, brain] of [['antigravity-app', appBrain], ['antigravity-cli', cliBrain]] as const) {
+      for (const id of (await dirs(brain, 600)).filter(name => UUID.test(name))) {
+        const dir = join(brain, id, '.system_generated', 'logs');
+        const files = await Promise.all(['transcript_full.jsonl', 'transcript.jsonl'].map(file => info(join(dir, file), source, `${source}:${id}`)));
+        for (const entry of files) if (entry && entry.updatedAt >= cutoff) entries.push(entry);
+      }
+    }
+    for (const [root, seatbelt] of [[geminiHome, false], [seatbeltGeminiHome, true]] as const) {
+      if (!root) continue;
+      for (const slug of await dirs(join(root, 'tmp'), 300)) {
+        const chatDir = join(root, 'tmp', slug, 'chats');
+        for (const name of (await readdir(chatDir).catch(() => [])).filter(name => /^session-[\w-]+\.jsonl$/.test(name)).slice(0, 800)) {
+          const path = join(chatDir, name);
+          const entry = await info(path, 'gemini-cli', '');
+          if (!entry || entry.updatedAt < cutoff) continue;
+          try {
+            const file = await nodeIo.openRegular(path);
+            try {
+              let cached = geminiByPath.get(path);
+              if (cached?.ino !== file.info.ino) {
+                const head = Buffer.from(await file.read(0, Math.min(8192, file.info.size))).toString('utf8').split('\n', 1)[0];
+                const header = JSON.parse(head);
+                if (typeof header.sessionId !== 'string') continue;
+                cached = { ino: file.info.ino, id: geminiCliSessionId(slug, header.sessionId) };
+                geminiByPath.set(path, cached);
+              }
+              const sessionId = cached?.id;
+              if (sessionId) entries.push({ ...entry, id: sessionId + (seatbelt ? '.seatbelt' : '') });
+            } finally { await file.close(); }
+          } catch {}
+        }
+      }
     }
     for (const project of await dirs(claudeRoot, 300)) {
       const parent = join(claudeRoot, project);
@@ -196,7 +259,6 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       }
     }
     const ordered = entries.sort((left, right) => right.updatedAt - left.updatedAt);
-    for (const entry of [...ordered].reverse()) files.set(entry.id, entry.path);
     return [...new Map([...ordered].reverse().map(entry => [entry.id, entry])).values()].sort((left, right) => right.updatedAt - left.updatedAt);
   }
 
@@ -208,12 +270,13 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
       let cwd: string | null = null;
       let startedAt: number | null = null;
       let title: string | undefined;
+      let surface: Session['surface'] = 'unknown';
       try {
         const file = await nodeIo.openRegular(entry.path);
         try {
           const bytes = Buffer.from(await file.read(0, Math.min(file.info.size, 32768)));
           let head = bytes.toString('utf8');
-          if (entry.path.endsWith('.zstd')) {
+          if (/\.zst(?:d)?$/.test(entry.path)) {
             const frame = frameAt(bytes, 0);
             head = frame.kind === 'frame' && decoder ? (await decoder.frame(bytes.subarray(0, frame.end), 256 * 1024)).toString('utf8') : '';
           }
@@ -221,44 +284,62 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
             let row;
             try { row = JSON.parse(line); } catch { continue; }
             cwd ??= display(row.cwd, 900) ?? null;
-            startedAt ??= time(row.createdAt ?? row.timestamp ?? row.created_at) ?? null;
+            startedAt ??= time(row.createdAt ?? row.timestamp ?? row.created_at ?? row.startTime) ?? null;
+            if (entry.source === 'codex' && row.type === 'session_meta') {
+              if (!isCodexSessionSource(row.payload?.source, {
+                parentThreadId: row.payload?.parent_thread_id, threadSource: row.payload?.thread_source, attachedThread: row.payload?.attached_thread,
+              })) return undefined;
+              cwd ??= display(row.payload?.cwd, 900) ?? null;
+              surface = mapCodexSurface(row.payload?.source, row.payload?.originator);
+            }
             if (row.type === 'USER_INPUT' && typeof row.content === 'string') title ??= display(stripContext(row.content), 110);
             if (row.type === 'user' && typeof row.message?.content === 'string') title ??= display(row.message.content, 110);
+            if (entry.source === 'gemini-cli') title ??= display(row.title ?? row.$set?.title, 110);
           }
         } finally { await file.close(); }
       } catch {}
+      if (entry.source === 'codex') {
+        title ??= (await codexIndex.names().catch(() => new Map<string, string>())).get(entry.id.slice('codex:'.length));
+        if (surface === 'vscode' && await isCodexDesktop(entry.path)) surface = 'desktop';
+      }
       const project = cwd ? basename(cwd) : null;
-      return { source: entry.source, id: entry.id, name: title ?? project ?? (entry.source === 'antigravity-app' ? 'Antigravity 会话' : entry.source === 'claude-code' ? 'Claude Code 会话' : 'DSH 会话'), status: 'unknown', surface: 'unknown', startedAt, lastWriteAt: entry.updatedAt, statusSince: null, cwd, project, links: {}, stale: true } satisfies Session;
+      const fallback: Partial<Record<SourceId, string>> = { codex: 'GPT 历史会话', 'gemini-cli': 'Gemini CLI 历史会话', 'claude-code': 'Claude Code 历史会话', 'deepseek-harness': 'DSH 历史会话' };
+      return { source: entry.source, id: entry.id, name: title ?? project ?? fallback[entry.source] ?? 'Antigravity 历史会话', status: 'unknown', surface, startedAt, lastWriteAt: entry.updatedAt, statusSince: null, cwd, project, links: {}, stale: true } satisfies Session;
     })();
     headers.set(key, result);
     while (headers.size > 130) headers.delete(headers.keys().next().value!);
     return result;
   }
 
+  function isCodexDesktop(path: string) {
+    let desktop = desktopOrigins.get(path);
+    if (!desktop) {
+      desktop = (async () => {
+        const file = await nodeIo.openRegular(path);
+        try {
+          const bytes = await file.read(0, Math.min(file.info.size, 24 * 1024));
+          const header = JSON.parse(Buffer.from(bytes).toString('utf8').split('\n', 1)[0]);
+          return header.type === 'session_meta' && header.payload?.originator === 'codex_work_desktop';
+        } finally { await file.close(); }
+      })().catch(() => { desktopOrigins.delete(path); return false; });
+      desktopOrigins.set(path, desktop);
+      while (desktopOrigins.size > 150) desktopOrigins.delete(desktopOrigins.keys().next().value!);
+    }
+    return desktop;
+  }
+
   async function supplement(discovered: Session[]) {
-    if (Date.now() - lastScan > 30_000) { extras = await scan(); lastScan = Date.now(); }
+    if (Date.now() - lastScan > 60_000) { extras = await scan(); lastScan = Date.now(); }
     const known = new Set(discovered.map(session => session.id));
-    const recent = Date.now() - 14 * 86_400_000;
-    const selected = extras.filter(entry => entry.updatedAt >= recent && !known.has(entry.id)).slice(0, 60);
+    const recent = Date.now() - HISTORY_AVAILABLE_MS;
+    const selected = extras.filter(entry => entry.updatedAt >= recent && !known.has(entry.id)).slice(0, 100);
+    for (const entry of selected) files.set(entry.id, entry.path);
     const normalized = await Promise.all(discovered.map(async session => {
       const path = session.source === 'codex' && session.surface === 'vscode' ? files.get(session.id) : undefined;
-      if (!path) return session;
-      let desktop = desktopOrigins.get(path);
-      if (!desktop) {
-        desktop = (async () => {
-          const file = await nodeIo.openRegular(path);
-          try {
-            const bytes = await file.read(0, Math.min(file.info.size, 24 * 1024));
-            const header = JSON.parse(Buffer.from(bytes).toString('utf8').split('\n', 1)[0]);
-            return header.type === 'session_meta' && header.payload?.originator === 'codex_work_desktop';
-          } finally { await file.close(); }
-        })().catch(() => { desktopOrigins.delete(path); return false; });
-        desktopOrigins.set(path, desktop);
-        while (desktopOrigins.size > 150) desktopOrigins.delete(desktopOrigins.keys().next().value!);
-      }
-      return await desktop ? { ...session, surface: 'desktop' as const } : session;
+      return path && await isCodexDesktop(path) ? { ...session, surface: 'desktop' as const } : session;
     }));
-    return [...normalized, ...await Promise.all(selected.map(archived))];
+    const history = await Promise.all(selected.map(archived));
+    return [...normalized, ...history.filter((entry): entry is Session => !!entry)];
   }
 
   function sessionId(session: Session) {

@@ -7,7 +7,10 @@ import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/han
 import { createApiSettings, SettingsError } from './apiSettings.ts';
 import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel, type QueueAction } from './codexControls.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
+import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
+import { CONVERSATION_USER_LIMIT } from './activities.ts';
 import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
+import { parseTimelineBytes } from './timelineBudget.ts';
 import type { Activity, Snapshot } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
@@ -85,7 +88,9 @@ async function apiSettings(request: IncomingMessage, response: ServerResponse, o
   json(response, 200, result.view);
 }
 
-async function collectedDetail(kind: 'timeline' | 'conversation', id: string, limit?: number) {
+async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image', id: string, options: {
+  limit?: number; maxBytes?: number; before?: string; message?: string; index?: number;
+}) {
   await initial;
   return new Promise<{status: number; body: unknown}>(done => {
     const key = ++serial;
@@ -94,11 +99,11 @@ async function collectedDetail(kind: 'timeline' | 'conversation', id: string, li
       done({ status: 500, body: { error: '读取会话记录超时' } });
     }, 8000);
     pending.set(key, value => { clearTimeout(timer); pending.delete(key); done(value); });
-    collector.postMessage({ kind, serial: key, id, limit });
+    collector.postMessage({ kind, serial: key, id, ...options });
   });
 }
 
-async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string) {
+async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string, url: URL) {
   if (request.method !== 'GET' && request.method !== 'POST') {
     response.setHeader('Allow', 'GET, POST');
     json(response, 405, { error: 'method-not-allowed' });
@@ -127,26 +132,36 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     json(response, 200, result);
     return;
   }
-  const [detail, controls, queue] = await Promise.all([collectedDetail('conversation', id), codexControls(task), codexQueue(task)]);
-  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'> : undefined;
-  const result = await messages.list(task, data, queue);
+  const before = url.searchParams.get('before') ?? undefined;
+  const rawLimit = url.searchParams.get('limit');
+  if (before !== undefined && (!before.length || before.length > 512 || /[\x00-\x1f]/.test(before))
+    || (rawLimit !== null && (!/^\d{1,2}$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > CONVERSATION_PAGE_USERS))) {
+    json(response, 400, { error: '无效的会话记录分页参数。' });
+    return;
+  }
+  const limit = rawLimit === null ? CONVERSATION_USER_LIMIT : Number(rawLimit);
+  const [detail, controls, queue] = await Promise.all([
+    collectedDetail('conversation', id, { limit, before }),
+    before ? undefined : codexControls(task), before ? undefined : codexQueue(task),
+  ]);
+  if (before && detail.status !== 200) { json(response, detail.status, detail.body); return; }
+  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'> & { previousCursor?: string } : undefined;
+  const result = before ? { messages: [] } : await messages.list(task, data, queue);
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
   const conversation = data?.conversation?.map(entry => ({
     ...entry,
     images: entry.images?.map((image, index) => image ? imagePath + '?' + new URLSearchParams({ message: entry.id, index: String(index) }) : null),
   }));
-  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, controls });
+  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, controls });
 }
 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {
   const message = url.searchParams.get('message');
   const index = url.searchParams.get('index');
   await initial;
-  if (!message || !/^\d$/.test(index ?? '') || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
-  const detail = await collectedDetail('conversation', id);
-  const rows = detail.status === 200 ? (detail.body as Pick<Activity, 'conversation'>).conversation : undefined;
-  const dataUrl = rows?.find(entry => entry.id === message)?.images?.[Number(index)];
-  const image = dataUrl && decodeImage(dataUrl);
+  if (!message || message.length > 512 || !/^\d$/.test(index ?? '') || !snapshot?.tasks.some(task => task.id === id)) { response.writeHead(404).end(); return; }
+  const detail = await collectedDetail('chat-image', id, { message, index: Number(index) });
+  const image = detail.status === 200 && typeof detail.body === 'string' && decodeImage(detail.body);
   if (!image) { response.writeHead(404).end(); return; }
   response.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.body.length });
   response.end(image.body);
@@ -189,7 +204,7 @@ const server = createServer(async (request, response) => {
     if (messageMatch) {
       let id: string;
       try { id = decodeURIComponent(messageMatch[1]); } catch { json(response, 404, { error: 'not-found' }); return; }
-      await taskMessages(request, response, id);
+      await taskMessages(request, response, id, url);
       return;
     }
     if (request.method !== 'GET') { response.setHeader('Allow', 'GET'); json(response, 405, { error: 'method-not-allowed' }); return; }
@@ -210,9 +225,9 @@ const server = createServer(async (request, response) => {
     if (match) {
       let id: string;
       try { id = decodeURIComponent(match[1]); } catch { json(response, 404, { error: 'not-found' }); return; }
-      const rawLimit = url.searchParams.get('limit');
-      const limit = rawLimit !== null && /^\d+$/.test(rawLimit) ? Math.min(500, Math.max(1, Number(rawLimit))) : 150;
-      const result = await collectedDetail('timeline', id, limit);
+      const maxBytes = parseTimelineBytes(url.searchParams.get('maxBytes'));
+      if (maxBytes === undefined) { json(response, 400, { error: '无效的执行记录长度上限。' }); return; }
+      const result = await collectedDetail('timeline', id, { maxBytes });
       json(response, result.status, result.body);
       return;
     }

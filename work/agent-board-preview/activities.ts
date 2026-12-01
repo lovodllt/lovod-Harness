@@ -27,7 +27,7 @@ function planOf(input: unknown): Activity['plan'] {
 type ChatBody = Pick<ConversationEntry, 'text' | 'images' | 'files' | 'phase'>;
 type ChatMetadata = { nativeId?: string; files?: ConversationFile[]; phase?: ConversationEntry['phase'] };
 
-function recentConversation(steps: Step[], chat: Map<string, ChatBody>) {
+function recentConversation(steps: Step[], chat: Map<string, ChatBody>, userLimit: number | null) {
   const messages: ConversationEntry[] = [];
   let userMessages = 0;
   let oldestUser = -1;
@@ -52,7 +52,7 @@ function recentConversation(steps: Step[], chat: Map<string, ChatBody>) {
     });
     if (step.kind === 'user') {
       oldestUser = messages.length - 1;
-      if (++userMessages === CONVERSATION_USER_LIMIT) break;
+      if (++userMessages === userLimit) break;
     }
   }
   return messages.slice(0, oldestUser + 1).reverse();
@@ -80,7 +80,7 @@ function assistantPhase(value: unknown): ConversationEntry['phase'] {
   if (value === 'final_answer' || value === 'final') return 'final';
 }
 
-function activity(depth: Activity['depth'], truncated: boolean) {
+function activity(depth: Activity['depth'], truncated: boolean, userLimit: number | null) {
   const entries = new Map<string, Entry>();
   const background = new Map<string, string>();
   const seenMessages = new Map<string, { id: string; nativeId?: string }>();
@@ -278,7 +278,7 @@ function activity(depth: Activity['depth'], truncated: boolean) {
     }
     stats.filesChanged = files.size;
     const newest = steps.reverse();
-    return { depth: !entries.size ? 'session-only' : depth, truncated: truncated || newest.length > 500, steps: newest.slice(0, 500), conversation: recentConversation(newest, chat), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
+    return { depth: !entries.size ? 'session-only' : depth, truncated, steps: newest, conversation: recentConversation(newest, chat, userLimit), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
   }
 
   return { entries, message, start, end, call, finish, updatePlan, setTokens, result, error, get turnId() { return turnId; }, get turnSeen() { return turnSeen; }, get outcome() { return outcome; } };
@@ -296,8 +296,8 @@ function jsonLines(raw: string): Wire[] {
 const codexEnd: Record<string, 'done' | 'aborted' | 'failed'> = { task_complete: 'done', turn_complete: 'done', turn_completed: 'done', turn_aborted: 'aborted', task_aborted: 'aborted', turn_failed: 'failed', task_failed: 'failed' };
 const codexLegacy: Record<string, string> = { exec_command: 'exec_command', patch_apply: 'apply_patch', mcp_tool_call: 'mcp', web_search: 'web_search' };
 
-export function parseCodex(raw: string, truncated = false): Activity {
-  const board = activity('full', truncated);
+export function parseCodex(raw: string, truncated = false, userLimit: number | null = CONVERSATION_USER_LIMIT): Activity {
+  const board = activity('full', truncated, userLimit);
   const inputEvidence: NonNullable<Activity['messageEvidence']> = [];
   function userMessage(id: string, at: number, text: string, images: (string | null)[] = [], clientId?: string, nativeId = clientId, files?: ConversationFile[]) {
     const messageId = board.message(id, 'user', at, text, images, { nativeId, files });
@@ -492,8 +492,8 @@ export function parseCodex(raw: string, truncated = false): Activity {
   return result;
 }
 
-export function parseAntigravity(raw: string, truncated = false): Activity {
-  const board = activity('full', truncated);
+export function parseAntigravity(raw: string, truncated = false, userLimit: number | null = CONVERSATION_USER_LIMIT): Activity {
+  const board = activity('full', truncated, userLimit);
   const inputEvidence: NonNullable<Activity['messageEvidence']> = [];
   const pending: { id: string; index: number; at: number }[] = [];
   const newest = new Map<number, Wire>();
@@ -565,8 +565,8 @@ export function parseAntigravity(raw: string, truncated = false): Activity {
   return result;
 }
 
-export function parseClaude(raw: string, truncated = false): Activity {
-  const board = activity('full', truncated);
+export function parseClaude(raw: string, truncated = false, userLimit: number | null = CONVERSATION_USER_LIMIT): Activity {
+  const board = activity('full', truncated, userLimit);
   const rows = jsonLines(raw);
   let lastAssistant: { at: number; terminal: boolean } | undefined;
   let tokens = { input: 0, output: 0 };
@@ -619,8 +619,8 @@ export function parseClaude(raw: string, truncated = false): Activity {
   return board.result();
 }
 
-export function parseDsh(raw: string, truncated = false): Activity {
-  const board = activity('partial', truncated);
+export function parseDsh(raw: string, truncated = false, userLimit: number | null = CONVERSATION_USER_LIMIT): Activity {
+  const board = activity('partial', truncated, userLimit);
   let tokens = { input: 0, output: 0 };
   for (const row of jsonLines(raw)) {
     const data = obj(row.data);
@@ -680,8 +680,8 @@ export function parseDsh(raw: string, truncated = false): Activity {
   return board.result();
 }
 
-export function parseGeminiCli(raw: string, truncated = false): Activity {
-  const board = activity('partial', truncated);
+export function parseGeminiCli(raw: string, truncated = false, userLimit: number | null = CONVERSATION_USER_LIMIT): Activity {
+  const board = activity('partial', truncated, userLimit);
   const messages = replayGeminiMessages(jsonLines(raw), truncated);
   let lastTerminal: number | undefined;
   let tokens = { input: 0, output: 0 };

@@ -1,8 +1,9 @@
-import { lazy, memo, Suspense, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Plus, X } from "lucide-react";
-import { MessageRequestError, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
+import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
 import { duration, TOOL_META } from "../format";
 import type { ConversationEntry, MessageMode, SessionMessage, Task } from "../types";
+import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
 import { SessionQuestion } from "./SessionQuestion";
 import { QueuedMessages } from "./QueuedMessages";
@@ -14,7 +15,7 @@ const receiptLabels: Record<SessionMessage["state"], string> = {
 };
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 const ChatMarkdown = lazy(() => import("./ChatMarkdown"));
-const USER_MESSAGE_LIMIT = 5;
+const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = { requestId: string; text: string; mode: MessageMode; images?: string[]; model?: string; turnId?: string };
 const ChatText = memo(function ChatText({ text, role }: Pick<ConversationEntry, "text" | "role">) {
   if (!text) return null;
@@ -99,7 +100,11 @@ function AssistantProcess({ notes, elapsedMs }: { notes: ConversationEntry[]; el
   </li>;
 }
 
-export function SessionIntervention({ task, connected }: { task: Task; connected: boolean }) {
+function mergeConversation(earlier: ConversationEntry[], latest: ConversationEntry[]) {
+  return [...new Map([...earlier, ...latest].map(entry => [entry.id, entry])).values()];
+}
+
+export function SessionIntervention({ task, connected, messageLimit }: { task: Task; connected: boolean; messageLimit: UserMessageLimit }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -120,20 +125,32 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [readingFiles, setReadingFiles] = useState(false);
   const [error, setError] = useState("");
+  const [archive, setArchive] = useState<{ rows: ConversationEntry[]; cursor?: string; clipped?: boolean }>();
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [earlierError, setEarlierError] = useState("");
+  const earlierRequest = useRef<AbortController>(undefined);
+  const scrollAnchor = useRef<{ top: number; height: number }>(undefined);
   const pending = useRef<OutgoingRequest>(undefined);
   const sending = useRef(false);
   const antigravityCli = task.tool === "gemini" && task.surface === "Antigravity CLI";
   const canConnect = connected && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
-  const history = useSessionMessages(open ? task.id : null);
+  const pageLimit = messageLimit === "all" ? CONVERSATION_PAGE_USERS : Math.min(CONVERSATION_PAGE_USERS, messageLimit);
+  const history = useSessionMessages(open ? task.id : null, pageLimit);
   const messages = history.data?.messages ?? [];
-  const conversation = history.data?.conversation ?? [];
+  const latestConversation = history.data?.conversation;
+  const conversation = archive ? mergeConversation(archive.rows, latestConversation ?? []) : latestConversation ?? [];
+  const cursor = archive ? archive.cursor : history.data?.previousCursor;
+  const clipped = archive ? archive.clipped : history.data?.conversationClipped;
+  const remaining = messageLimit === "all" ? CONVERSATION_PAGE_USERS
+    : messageLimit - conversation.filter(entry => entry.role === "user").length;
+  const canLoadEarlier = !!cursor && remaining > 0;
   const conversationIds = new Set(conversation.map(item => item.id));
   const receipts = [...messages.map(item => {
     const local = received.find(message => item.id === message.id);
     return { ...item, text: local?.text ?? item.text, images: local?.images ?? item.images, files: local?.files ?? item.files };
   }),
     ...received.filter(local => !messages.some(item => item.id === local.id))]
-    .sort((a, b) => a.at - b.at).slice(-USER_MESSAGE_LIMIT);
+    .sort((a, b) => a.at - b.at);
   const attached = new Map<string, SessionMessage>();
   const waiting: SessionMessage[] = [];
   for (const receipt of receipts) {
@@ -148,8 +165,8 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
     ...conversation.map(entry => ({ entry, receipt: attached.get(entry.id) })),
     ...waiting.map(receipt => ({ entry: { ...receipt, role: "user" as const }, receipt })),
   ].sort((left, right) => left.entry.at - right.entry.at);
-  const userStart = ordered.flatMap(({ entry }, index) => entry.role === "user" ? [index] : []).at(-USER_MESSAGE_LIMIT)
-    ?? ordered.findIndex(({ entry }) => entry.role === "user");
+  const userIndices = ordered.flatMap(({ entry }, index) => entry.role === "user" ? [index] : []);
+  const userStart = (messageLimit === "all" ? userIndices[0] : userIndices.at(-messageLimit) ?? userIndices[0]) ?? -1;
   const visible = userStart < 0 ? [] : ordered.slice(userStart);
   const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
   const controls = history.data?.controls;
@@ -182,6 +199,48 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
     if (list) list.scrollTop = list.scrollHeight;
     follow.current = true;
     setShowLatest(false);
+  }
+
+  useEffect(() => () => earlierRequest.current?.abort(), [open, messageLimit]);
+
+  useEffect(() => {
+    const first = latestConversation?.[0];
+    if (!first || !latestConversation) return;
+    setArchive(previous => previous && {
+      ...previous,
+      rows: mergeConversation(previous.rows.filter(entry => entry.at < first.at), latestConversation),
+    });
+  }, [latestConversation]);
+
+  useLayoutEffect(() => {
+    const anchor = scrollAnchor.current;
+    const list = scroller.current;
+    if (!anchor || !list) return;
+    list.scrollTop = anchor.top + list.scrollHeight - anchor.height;
+    scrollAnchor.current = undefined;
+  }, [archive]);
+
+  async function loadEarlier() {
+    if (!cursor || remaining <= 0 || earlierRequest.current) return;
+    const controller = new AbortController();
+    earlierRequest.current = controller;
+    setLoadingEarlier(true);
+    setEarlierError("");
+    try {
+      const page = await readEarlierMessages(task.id, cursor, Math.min(CONVERSATION_PAGE_USERS, remaining), controller.signal);
+      if (controller.signal.aborted) return;
+      const list = scroller.current;
+      if (list) scrollAnchor.current = { top: list.scrollTop, height: list.scrollHeight };
+      follow.current = false;
+      setArchive({ rows: mergeConversation(page.conversation ?? [], conversation), cursor: page.previousCursor, clipped: page.conversationClipped });
+    } catch {
+      if (!controller.signal.aborted) setEarlierError("暂时无法加载更早的消息。");
+    } finally {
+      if (earlierRequest.current === controller) {
+        earlierRequest.current = undefined;
+        setLoadingEarlier(false);
+      }
+    }
   }
 
   useLayoutEffect(() => {
@@ -269,11 +328,11 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
     setBusy(true);
     setError("");
     scrollToLatest();
-    setReceived(old => [...old.filter(item => item.id !== body.requestId), optimistic].slice(-USER_MESSAGE_LIMIT));
+    setReceived(old => [...old.filter(item => item.id !== body.requestId), optimistic].slice(-LOCAL_RECEIPTS));
     try {
       const result = await sendSessionMessage(task.id, body);
       pending.current = undefined;
-      setReceived(old => [...old.filter(item => item.id !== result.id), { ...optimistic, ...result, text: optimistic.text, images: optimistic.images, files }].slice(-USER_MESSAGE_LIMIT));
+      setReceived(old => [...old.filter(item => item.id !== result.id), { ...optimistic, ...result, text: optimistic.text, images: optimistic.images, files }].slice(-LOCAL_RECEIPTS));
       if (result.state !== "rejected") {
         setDraft("");
         setAttachments([]);
@@ -302,6 +361,8 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
       <button type="button" className="card chat-entry" aria-haspopup="dialog" onClick={() => {
         follow.current = true;
         setShowLatest(false);
+        setArchive(undefined);
+        setEarlierError("");
         setOpen(true);
       }}>
         <MessageSquareText size={16} />
@@ -334,7 +395,13 @@ export function SessionIntervention({ task, connected }: { task: Task; connected
                 follow.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 56;
                 setShowLatest(!follow.current);
               }}>
-                {history.data?.conversationClipped && <p className="chat-log-caption">更早的消息超出日志读取范围。</p>}
+                {canLoadEarlier && <div className="chat-earlier">
+                  <button type="button" className="sync-secondary" disabled={loadingEarlier} onClick={() => void loadEarlier()}>
+                    {loadingEarlier ? "正在加载…" : "加载更早消息"}
+                  </button>
+                  {earlierError && <p className="chat-log-caption" role="alert">{earlierError}</p>}
+                </div>}
+                {clipped && !canLoadEarlier && <p className="chat-log-caption">部分更早的消息无法从日志读取。</p>}
                 {!visible.length && (
                   <p className="chat-empty" role="status">
                     {history.loading ? "正在读取最近对话…" : history.error || !history.data?.conversation ? "暂时无法读取对话。" : "日志中暂无可显示的对话。"}

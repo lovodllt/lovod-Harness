@@ -13,7 +13,8 @@ import {
   SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
   type BoardReply, type BoardRequest, type DeviceStatus,
 } from './syncProtocol.ts';
-import type { Snapshot } from './types.ts';
+import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
+import type { Snapshot, Step } from './types.ts';
 
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
@@ -178,7 +179,7 @@ function remoteRequest(device: string, request: BoardRequest, signal?: AbortSign
 }
 
 function rewriteChatImages(data: unknown, native: string, visibleId: string) {
-  const value = data as { conversation?: { images?: (string | null)[] }[]; conversationClipped?: boolean };
+  const value = data as { conversation?: { images?: (string | null)[] }[]; conversationClipped?: boolean; previousCursor?: string };
   const original = '/api/v2/tasks/' + encodeURIComponent(native) + '/chat-image?';
   const revised = '/api/v2/tasks/' + encodeURIComponent(visibleId) + '/chat-image?';
   if (Array.isArray(value?.conversation)) {
@@ -193,6 +194,8 @@ async function forwardTask(request: IncomingMessage, response: ServerResponse, u
   const route = taskRoute(url.pathname + url.search);
   if (!route) return false;
   const { device, native } = splitId(route.id);
+  const timelineBytes = route.detail === 'timeline' && device !== 'local' ? parseTimelineBytes(url.searchParams.get('maxBytes')) : null;
+  if (timelineBytes === undefined) throw new SyncError(400, '无效的执行记录长度上限。');
   const target = observed.get(device)?.snapshot.tasks.find(task => task.id === native);
   if (!target) throw new SyncError(404, '设备上找不到这条会话。');
   if (!online(device)) throw new SyncError(503, '这台电脑离线。');
@@ -210,11 +213,18 @@ async function forwardTask(request: IncomingMessage, response: ServerResponse, u
   response.on('close', () => controller.abort());
   const reply = device === 'local' ? await requestTask(origin, send, controller.signal) : await remoteRequest(device, send, controller.signal);
   const body = Buffer.from(reply.body, 'base64');
-  if (route.detail === 'messages' && request.method === 'GET' && reply.status === 200) {
+  if (timelineBytes !== null && reply.status === 200) {
+    const data = JSON.parse(body.toString('utf8')) as { steps?: Step[]; limitedByLength?: boolean; truncated?: boolean };
+    if (!Array.isArray(data.steps)) throw new SyncError(502, '远端执行记录格式不完整。');
+    const limited = limitTimeline(data.steps, timelineBytes);
+    json(response, 200, { ...data, steps: limited.steps, limitedByLength: data.limitedByLength || limited.limitedByLength,
+      truncated: data.truncated || limited.limitedByLength });
+  } else if (route.detail === 'messages' && request.method === 'GET' && reply.status === 200) {
     const data = rewriteChatImages(JSON.parse(body.toString('utf8')), native, route.id);
     json(response, 200, readOnly ? {
       conversation: data.conversation,
       conversationClipped: data.conversationClipped,
+      previousCursor: data.previousCursor,
       messages: [], reason: '当前入口仅支持查看。',
     } : data);
   } else {

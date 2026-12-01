@@ -35,8 +35,8 @@ function hasBody(s: Step) {
 
 function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
-  const expandable = hasBody(step);
-  const inlineText = (step.kind === "message" || step.kind === "user") && step.text && step.text.length <= 220;
+  const expandable = step.kind !== "user" && hasBody(step);
+  const inlineText = step.kind === "message" && step.text && step.text.length <= 220;
   const dur = step.state === "running" ? duration(now - step.at) : duration(step.durationMs);
 
   return (
@@ -72,10 +72,13 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
             </div>
           )}
           {step.output && (
-            <div className="code-block">
-              <div className="code-head"><span>输出（末尾）</span><CopyBtn text={step.output} /></div>
-              <pre className={`code out${step.state === "failed" ? " bad" : ""}`}>{step.output}</pre>
-            </div>
+            <details className="code-block step-output">
+              <summary className="code-head"><ChevronRight size={13} aria-hidden="true" />命令输出（末尾）</summary>
+              <div className="step-output-body">
+                <div className="step-output-copy"><CopyBtn text={step.output} /></div>
+                <pre className={`code out${step.state === "failed" ? " bad" : ""}`}>{step.output}</pre>
+              </div>
+            </details>
           )}
           {step.text && <div className="step-text">{step.text}</div>}
           {step.paths && step.paths.length > 0 && (
@@ -90,7 +93,9 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
   );
 }
 
-export function TimelineView({ steps, now, truncated, loading }: { steps: Step[]; now: number; truncated: boolean; loading: boolean }) {
+export function TimelineView({ steps, now, truncated, limitedByLength, loading }: {
+  steps: Step[]; now: number; truncated: boolean; limitedByLength: boolean; loading: boolean;
+}) {
   const [filter, setFilter] = useState<Filter>("all");
   const [showWait, setShowWait] = useState(false);
 
@@ -145,7 +150,7 @@ export function TimelineView({ steps, now, truncated, loading }: { steps: Step[]
           </div>
         ))
       )}
-      {truncated && <div className="muted small center">仅显示最近的记录</div>}
+      {truncated && <div className="muted small center">{limitedByLength ? "已达到执行记录长度上限" : "仅显示最近可读取的记录"}</div>}
     </section>
   );
 }

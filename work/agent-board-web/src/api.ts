@@ -15,13 +15,28 @@ export type SummarySettings = {
 };
 export type SummarySettingsForm = Pick<SummarySettings, "enabled" | "baseUrl" | "model"> & { apiKey: string };
 
+function withTimeout(ms: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  if (!signal) return timeout;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([signal, timeout]);
+  if (signal.aborted) return signal;
+  const controller = new AbortController();
+  const cancel = () => {
+    signal.removeEventListener("abort", cancel);
+    timeout.removeEventListener("abort", cancel);
+    controller.abort(signal.aborted ? signal.reason : timeout.reason);
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  timeout.addEventListener("abort", cancel, { once: true });
+  return controller.signal;
+}
+
 async function postSettings<T>(path: string, form: SummarySettingsForm, signal?: AbortSignal): Promise<T> {
-  const timeout = AbortSignal.timeout(12000);
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-Board-Settings": "1" },
     body: JSON.stringify(form),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    signal: withTimeout(12000, signal),
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(payload.error || "请求失败。");
@@ -76,17 +91,17 @@ export function useSnapshot(): Live<Snapshot> {
     DEMO ? Promise.resolve(demoSnapshot()) : getJson<Snapshot>("/api/v2/snapshot", signal));
 }
 
-export function useTimeline(id: string | null): Live<Timeline> {
-  return usePoll(id, (signal) =>
+export function useTimeline(id: string | null, maxBytes: number): Live<Timeline> {
+  return usePoll(id ? `${id}:${maxBytes}` : null, (signal) =>
     DEMO || id!.includes(":demo-")
       ? Promise.resolve(demoTimeline(id!))
-      : getJson<Timeline>(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?limit=200`, signal));
+      : getJson<Timeline>(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?maxBytes=${maxBytes}`, signal));
 }
 
 const messagesUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}/messages`;
 
-export function useSessionMessages(id: string | null) {
-  return usePoll<SessionMessages>(id, async (signal) => {
+export function useSessionMessages(id: string | null, limit: number) {
+  return usePoll<SessionMessages>(id ? `${id}:${limit}` : null, async (signal) => {
     if (DEMO || id!.includes(":demo-")) {
       const conversation = demoTimeline(id!).steps.flatMap(step => {
         if ((step.kind !== "user" && step.kind !== "message") || !step.text) return [];
@@ -95,8 +110,13 @@ export function useSessionMessages(id: string | null) {
       }).sort((a, b) => a.at - b.at);
       return { messages: [], conversation, reason: "演示会话仅支持查看。" };
     }
-    return getJson<SessionMessages>(messagesUrl(id!), AbortSignal.any([signal, AbortSignal.timeout(11_000)]));
+    return getJson<SessionMessages>(messagesUrl(id!) + "?" + new URLSearchParams({ limit: String(limit) }), withTimeout(11_000, signal));
   });
+}
+
+export function readEarlierMessages(id: string, before: string, limit: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ before, limit: String(limit) });
+  return getJson<SessionMessages>(messagesUrl(id) + "?" + query, withTimeout(11_000, signal));
 }
 
 export class MessageRequestError extends Error {}
