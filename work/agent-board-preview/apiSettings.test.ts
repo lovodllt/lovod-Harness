@@ -22,7 +22,7 @@ test('API settings save and disable without returning, losing, or exposing the k
     assert.equal(result.view.baseUrl, 'https://example.invalid/v1');
     assert.equal(result.view.enabled, true);
     assert.doesNotMatch(JSON.stringify(result.view), /local-test-secret/);
-    assert.equal((await stat(path)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') assert.equal((await stat(path)).mode & 0o777, 0o600);
     const saved = JSON.parse(await readFile(path, 'utf8'));
     assert.equal(saved.other.retained, true);
     const disabled = await settings.save({ ...form, enabled: false, apiKey: '' });

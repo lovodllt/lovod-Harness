@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "AI 任务观察台",
-  "short_name": "任务观察台",
+  "name": "LOVOD-Lookout",
+  "short_name": "LOVOD-Lookout",
   "lang": "zh-CN",
   "start_url": "/",
   "display": "standalone",

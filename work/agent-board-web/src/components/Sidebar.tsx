@@ -7,7 +7,7 @@ type Props = {
   tools: Tool[];
   selected: ToolId | "all";
   onSelect: (t: ToolId | "all") => void;
-  onSettings: () => void;
+  onSettings?: () => void;
   apiEnabled: boolean;
 };
 
@@ -59,14 +59,14 @@ export function Sidebar({ tools, selected, onSelect, onSettings, apiEnabled }: P
         );
       })}
 
-      <button type="button" className="tool-item api-entry" title="API 接入" aria-label="API 接入" aria-haspopup="dialog" onClick={onSettings}>
+      {onSettings && <button type="button" className="tool-item api-entry" title="API 接入" aria-label="API 接入" aria-haspopup="dialog" onClick={onSettings}>
         <span className="toolmark tm-all"><Plug size={15} /></span>
         <span className="tool-body">
           <span className="tool-name">API 接入</span>
           <span className="tool-sub">{apiEnabled ? "AI 总结已启用" : "规则总结"}</span>
         </span>
         <ChevronRight size={13} className="api-chevron" aria-hidden="true" />
-      </button>
+      </button>}
       <div className="legend">
         {STATUS_ORDER.map((s) => (
           <span key={s}><StatusDot status={s} pulse={false} />{STATUS_LABEL[s]}</span>

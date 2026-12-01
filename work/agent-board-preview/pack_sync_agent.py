@@ -11,7 +11,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "work" / "agent-board-preview"
 LOOKOUT = ROOT / "work" / "agent-lookout"
-ARCHIVE_ROOT = Path("lovod-harness-computer")
+ARCHIVE_ROOT = Path("lovod-lookout-computer")
 
 
 def tracked(repo: Path, folder: str) -> list[Path]:
@@ -60,7 +60,7 @@ def pack(output: Path) -> None:
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "outputs" / "lovod-harness-computer.zip")
+    parser.add_argument("--output", type=Path, default=ROOT / "outputs" / "lovod-lookout-computer.zip")
     args = parser.parse_args()
     pack(args.output)
     print(args.output)

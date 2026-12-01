@@ -27,6 +27,12 @@ export function boardOrigin(value = DEFAULT_BOARD_ORIGIN) {
   return url.origin;
 }
 
+export function canMigrateSyncUrl(previous: URL, next: URL) {
+  const tailnet = (url: URL) => /^[^.]+\.([^.]+\.ts\.net)$/.exec(url.hostname)?.[1];
+  return previous.protocol === 'https:' && next.protocol === 'https:' && previous.port === next.port
+    && Boolean(tailnet(previous)) && tailnet(previous) === tailnet(next);
+}
+
 export function taskRoute(path: string) {
   const url = new URL(path, 'http://127.0.0.1');
   if (!path.startsWith('/') || path.startsWith('//') || url.host !== '127.0.0.1') return;

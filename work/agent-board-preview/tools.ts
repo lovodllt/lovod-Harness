@@ -7,10 +7,10 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const toolFamilies = [
-  { id: "codex", commands: ["codex"], processes: ["codex", "codex desktop"], launchers: ["codex", "com.openai.codex"] },
-  { id: "gemini", commands: ["gemini", "agy", "antigravity"], processes: ["gemini", "agy", "antigravity"], launchers: ["antigravity", "gemini"] },
-  { id: "claude", commands: ["claude"], processes: ["claude", "claude desktop"], launchers: ["claude", "claude-desktop", "com.anthropic.claude"] },
-  { id: "dsh", commands: ["dsh"], processes: ["dsh", "dsh next", "deepseek harness", "@deepseek-aidsh", "@deepseek-aidsh-desktop"], launchers: ["dsh-desktop", "deepseek-harness", "com.deepseek.harness"] },
+  { id: "codex", commands: ["codex"], processes: ["codex", "codex desktop"], launchers: ["codex", "com.openai.codex"], shortcuts: ["Codex", "Codex Desktop"] },
+  { id: "gemini", commands: ["gemini", "agy", "antigravity"], processes: ["gemini", "agy", "antigravity", "antigravity ide"], launchers: ["antigravity", "gemini"], shortcuts: ["Antigravity", "Antigravity IDE"] },
+  { id: "claude", commands: ["claude"], processes: ["claude", "claude desktop"], launchers: ["claude", "claude-desktop", "com.anthropic.claude"], shortcuts: ["Claude", "Claude Desktop"] },
+  { id: "dsh", commands: ["dsh"], processes: ["dsh", "dsh next", "deepseek harness", "@deepseek-aidsh", "@deepseek-aidsh-desktop"], launchers: ["dsh-desktop", "deepseek-harness", "com.deepseek.harness"], shortcuts: ["DSH", "DSH NEXT", "DeepSeek Harness"] },
 ];
 const cacheLifetime = 12_000;
 let cached: { checkedAt: number; tools: Map<string, readonly string[]> } | undefined;
@@ -46,7 +46,23 @@ async function available(command: string): Promise<boolean> {
   return false;
 }
 
-async function desktopInstalled(names: string[]): Promise<boolean> {
+export function windowsShortcutPaths(names: string[], env = process.env): string[] {
+  return ["APPDATA", "PROGRAMDATA"].flatMap(key => {
+    const dir = windowsEnv(env, key);
+    if (!dir || !win32.isAbsolute(dir)) return [];
+    const programs = win32.join(dir, "Microsoft", "Windows", "Start Menu", "Programs");
+    return names.flatMap(name => [
+      win32.join(programs, name + ".lnk"),
+      win32.join(programs, name, name + ".lnk"),
+    ]);
+  });
+}
+
+async function desktopInstalled(names: string[], shortcuts: string[]): Promise<boolean> {
+  if (process.platform === "win32") {
+    const installed = await Promise.all(windowsShortcutPaths(shortcuts).map(executable));
+    return installed.some(Boolean);
+  }
   if (process.platform !== "linux") return false;
   const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
   const dataDirs = (process.env.XDG_DATA_DIRS || "/usr/local/share:/usr/share").split(":");
@@ -102,7 +118,7 @@ async function localProcessNames(): Promise<Set<string>> {
 export async function detectedTools(): Promise<Map<string, readonly string[]>> {
   if (cached && Date.now() - cached.checkedAt < cacheLifetime) return cached.tools;
   const names = await localProcessNames();
-  const checks = await Promise.all(toolFamilies.map(async ({ id, commands, processes, launchers }) => {
+  const checks = await Promise.all(toolFamilies.map(async ({ id, commands, processes, launchers, shortcuts }) => {
     const commandChecks = await Promise.all(commands.map(available));
     const surfaces = new Set<string>();
     // Codex.exe and Claude.exe can be desktop or CLI processes on Windows.
@@ -110,7 +126,7 @@ export async function detectedTools(): Promise<Map<string, readonly string[]>> {
     for (const [index, command] of commands.entries()) if (commandChecks[index] || (!ambiguousProcess && names.has(command))) {
       surfaces.add(id === 'gemini' ? command === 'agy' ? 'Antigravity CLI' : command === 'gemini' ? 'Gemini CLI' : 'Antigravity 桌面端' : 'CLI');
     }
-    if (processes.some(name => !commands.includes(name) && names.has(name)) || await desktopInstalled(launchers)) surfaces.add(id === 'gemini' ? 'Antigravity 桌面端' : '桌面端');
+    if (processes.some(name => !commands.includes(name) && names.has(name)) || await desktopInstalled(launchers, shortcuts)) surfaces.add(id === 'gemini' ? 'Antigravity 桌面端' : '桌面端');
     const present = surfaces.size > 0 || processes.some(name => names.has(name));
     return { id, surfaces: [...surfaces], present };
   }));

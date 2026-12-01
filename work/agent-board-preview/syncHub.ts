@@ -18,6 +18,10 @@ import type { Snapshot } from './types.ts';
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
 if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('BOARD_SYNC_PORT 无效。');
+const viewPort = process.env.BOARD_SYNC_VIEW_PORT ? Number(process.env.BOARD_SYNC_VIEW_PORT) : undefined;
+if (viewPort !== undefined && (!Number.isInteger(viewPort) || viewPort < 1 || viewPort > 65535 || viewPort === port)) {
+  throw new Error('BOARD_SYNC_VIEW_PORT 需要是与同步端口不同的有效端口。');
+}
 const owner = process.env.BOARD_SYNC_OWNER?.trim();
 function privateOrigin(value: string) {
   const url = new URL(value);
@@ -174,7 +178,7 @@ function remoteRequest(device: string, request: BoardRequest, signal?: AbortSign
 }
 
 function rewriteChatImages(data: unknown, native: string, visibleId: string) {
-  const value = data as { conversation?: { images?: (string | null)[] }[] };
+  const value = data as { conversation?: { images?: (string | null)[] }[]; conversationClipped?: boolean };
   const original = '/api/v2/tasks/' + encodeURIComponent(native) + '/chat-image?';
   const revised = '/api/v2/tasks/' + encodeURIComponent(visibleId) + '/chat-image?';
   if (Array.isArray(value?.conversation)) {
@@ -185,7 +189,7 @@ function rewriteChatImages(data: unknown, native: string, visibleId: string) {
   return value;
 }
 
-async function forwardTask(request: IncomingMessage, response: ServerResponse, url: URL, incoming: string) {
+async function forwardTask(request: IncomingMessage, response: ServerResponse, url: URL, incoming: string, readOnly: boolean) {
   const route = taskRoute(url.pathname + url.search);
   if (!route) return false;
   const { device, native } = splitId(route.id);
@@ -207,7 +211,12 @@ async function forwardTask(request: IncomingMessage, response: ServerResponse, u
   const reply = device === 'local' ? await requestTask(origin, send, controller.signal) : await remoteRequest(device, send, controller.signal);
   const body = Buffer.from(reply.body, 'base64');
   if (route.detail === 'messages' && request.method === 'GET' && reply.status === 200) {
-    json(response, 200, rewriteChatImages(JSON.parse(body.toString('utf8')), native, route.id));
+    const data = rewriteChatImages(JSON.parse(body.toString('utf8')), native, route.id);
+    json(response, 200, readOnly ? {
+      conversation: data.conversation,
+      conversationClipped: data.conversationClipped,
+      messages: [], reason: '当前入口仅支持查看。',
+    } : data);
   } else {
     const type = route.detail === 'chat-image' && /^image\/(png|jpeg|gif|webp)$/i.test(reply.type)
       ? reply.type : 'application/json; charset=utf-8';
@@ -238,17 +247,29 @@ async function localFile(request: IncomingMessage, response: ServerResponse, pat
   else response.end();
 }
 
-const server = createServer(async (request, response) => {
+async function serve(request: IncomingMessage, response: ServerResponse, viewHost?: string) {
   headers(response);
-  const incoming = address(request);
-  if (!incoming || !browserAllowed(request, incoming)) { json(response, 403, { error: '请从你的 Tailscale 设备打开看板。' }); return; }
+  const readOnly = viewHost !== undefined;
+  const incoming = viewHost ? 'http://' + viewHost : address(request);
+  if (!incoming || (viewHost ? request.headers.host !== viewHost : !browserAllowed(request, incoming))) {
+    json(response, 403, { error: '请从已配置的入口打开看板。' }); return;
+  }
   try {
     const path = request.url ?? '/';
     const url = new URL(path, 'http://127.0.0.1');
     if (!path.startsWith('/') || url.host !== '127.0.0.1') throw new SyncError(404, '页面不存在。');
     if (url.pathname.startsWith('/api/') && request.headers['sec-fetch-site'] === 'cross-site') throw new SyncError(403, '请在同步看板内操作。');
+    if (readOnly && request.method !== 'GET') throw new SyncError(405, '当前入口仅支持查看。');
     if (url.pathname === '/api/v2/snapshot' && request.method === 'GET') {
-      json(response, 200, aggregate()); return;
+      const data = aggregate();
+      json(response, 200, readOnly ? { ...data, readOnly: true } : data); return;
+    }
+    if (readOnly) {
+      if (await forwardTask(request, response, url, incoming, true)) return;
+      if (url.pathname !== '/' && !/^\/(?:manifest\.webmanifest|board-(?:192|512)\.png|(?:assets|tool-icons)\/[\w.-]+)$/.test(url.pathname)) {
+        throw new SyncError(404, '页面不存在。');
+      }
+      await localFile(request, response, url.pathname, incoming); return;
     }
     if (url.pathname === '/api/sync/devices' && request.method === 'GET') {
       json(response, 200, { devices: deviceList(), url: publicURL?.origin ?? incoming, bundle: bundle ? '/api/sync/download' : undefined }); return;
@@ -257,7 +278,7 @@ const server = createServer(async (request, response) => {
       const size = (await stat(bundle)).size;
       response.writeHead(200, {
         'Content-Type': 'application/zip', 'Content-Length': size,
-        'Content-Disposition': 'attachment; filename="lovod-harness-computer.zip"',
+        'Content-Disposition': 'attachment; filename="lovod-lookout-computer.zip"',
       });
       await pipeline(createReadStream(bundle), response);
       return;
@@ -279,15 +300,16 @@ const server = createServer(async (request, response) => {
       connections.get(remove[1])?.socket.close(1008, 'Device removed');
       json(response, 200, { devices: deviceList() }); return;
     }
-    if (await forwardTask(request, response, url, incoming)) return;
+    if (await forwardTask(request, response, url, incoming, false)) return;
     await localFile(request, response, url.pathname, incoming);
   } catch (error) {
     if (response.headersSent) { response.end(); return; }
     if (error instanceof SyncError) json(response, error.status, { error: error.message });
     else json(response, 502, { error: '同步服务暂时无法读取设备响应。' });
   }
-});
+}
 
+const server = createServer((request, response) => void serve(request, response));
 const websocket = new WebSocketServer({ noServer: true, maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false });
 server.on('upgrade', (request, socket, head) => {
   const incoming = address(request);
@@ -365,5 +387,10 @@ async function refreshLocal() {
 void refreshLocal();
 server.listen(port, '127.0.0.1', () => {
   const bound = server.address();
-  if (bound && typeof bound !== 'string') console.log('Sync hub http://127.0.0.1:' + bound.port);
+  if (bound && typeof bound !== 'string') console.log('LOVOD-Lookout 同步服务 http://127.0.0.1:' + bound.port);
 });
+if (viewPort !== undefined) {
+  const viewHost = '127.0.0.1:' + viewPort;
+  const viewServer = createServer((request, response) => void serve(request, response, viewHost));
+  viewServer.listen(viewPort, '127.0.0.1', () => console.log('LOVOD-Lookout 只读入口 http://' + viewHost));
+}

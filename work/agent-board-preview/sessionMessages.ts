@@ -292,5 +292,10 @@ export function createSessionMessages(
     }
   }
 
-  return { list, submit, mutateQueue };
+  function close() {
+    store?.close();
+    store = undefined;
+  }
+
+  return { list, submit, mutateQueue, close };
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compactSnapshot, requestTask, taskRoute } from './syncProtocol.ts';
+import { canMigrateSyncUrl, compactSnapshot, requestTask, taskRoute } from './syncProtocol.ts';
 
 test('sync snapshot shares progress while deferring chat and local file context', () => {
   const result = compactSnapshot({
@@ -22,4 +22,12 @@ test('a sync connector accepts only explicit local task routes', async () => {
   assert.equal(taskRoute('//outside.example/api/v2/tasks/codex%3Aone/messages'), undefined);
   await assert.rejects(requestTask('http://127.0.0.1:4780', { method: 'POST', path: '/api/v2/settings/summarizer', body: '{}' }), { status: 404 });
   await assert.rejects(requestTask('http://127.0.0.1:4780', { method: 'POST', path: '/api/v2/tasks/codex%3Aone/timeline', body: '{}' }), { status: 404 });
+});
+
+test('an existing registration can only migrate to an HTTPS host in the same tailnet on the same port', () => {
+  const old = new URL('https://old.tail123.ts.net');
+  assert.equal(canMigrateSyncUrl(old, new URL('https://new.tail123.ts.net')), true);
+  for (const address of ['https://new.tail456.ts.net', 'https://new.example.com', 'http://new.tail123.ts.net', 'https://new.tail123.ts.net:8443']) {
+    assert.equal(canMigrateSyncUrl(old, new URL(address)), false);
+  }
 });

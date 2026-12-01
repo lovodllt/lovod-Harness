@@ -1,8 +1,8 @@
-# lovod-Harness
+# LOVOD-Lookout
 
 ```bash
-git clone --recurse-submodules https://github.com/lovodllt/lovod-Harness.git
-cd lovod-Harness
+git clone --recurse-submodules https://github.com/lovodllt/lovod-lookout.git
+cd lovod-lookout
 npm --prefix work/agent-board-web ci
 npm --prefix work/agent-board-preview ci
 npm --prefix work/agent-board-web run build
@@ -27,8 +27,10 @@ BOARD_SYNC_URL='https://machine.example.ts.net' BOARD_SYNC_OWNER='you@example.co
 
 其中 `BOARD_SYNC_URL` 填 `tailscale serve` 输出的完整 HTTPS 地址，`BOARD_SYNC_OWNER` 填你自己的 Tailscale 登录名，按需可用 `BOARD_SYNC_ALIASES` 传入逗号分隔的其他私网 HTTPS 地址以兼容旧连接。
 
-另一台电脑可克隆同一版本和子模块，或使用主机打包的电脑端压缩包。若要启用设备管理中的“下载电脑端”，仅需在打包机器先运行 `python3 work/agent-board-preview/pack_sync_agent.py`，并在上述启动命令前加上 `BOARD_SYNC_BUNDLE="$PWD/outputs/lovod-harness-computer.zip"`。
+另一台电脑可克隆同一版本和子模块，或使用主机打包的电脑端压缩包。若要启用设备管理中的“下载电脑端”，仅需在打包机器先运行 `python3 work/agent-board-preview/pack_sync_agent.py`，并在上述启动命令前加上 `BOARD_SYNC_BUNDLE="$PWD/outputs/lovod-lookout-computer.zip"`。
 
 手机可直接打开该私网 HTTPS 地址。接入其他电脑时，在网页的设备管理中生成单次有效且 10 分钟到期的配对码，到目标电脑执行页面给出的两条命令完成连接。已配对机器后续运行 `npm --prefix work/agent-board-preview run sync:agent` 即可重连。Codex 的排队、插队和回答能力取决于对应本机是否有可用控制接口。
+
+[同步入口改名、第三方域名与 GPT Sites 中转](docs/同步入口与域名.md)
 
 [新版前端](http://127.0.0.1:5173/) · [后端启动与配置](work/agent-board-preview/README.md) · [需求与接口约定](docs/需求与接口约定.md)

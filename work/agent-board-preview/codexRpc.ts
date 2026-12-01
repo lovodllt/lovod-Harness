@@ -70,7 +70,7 @@ export async function connectCodex(onEvent?: (event: CodexEvent) => void, onClos
   try {
     await new Promise<void>((done, fail) => { ws.once('open', done); ws.once('error', fail); });
     const init = await request<{ codexHome?: string }>('initialize', {
-      clientInfo: { name: 'lovod_harness', title: 'lovod-Harness', version: '0.1.0' },
+      clientInfo: { name: 'lovod_lookout', title: 'LOVOD-Lookout', version: '0.1.0' },
       capabilities: { experimentalApi: true, requestAttestation: false },
     });
     if (init?.codexHome !== codexHome()) throw new Error('Codex server uses a different home');

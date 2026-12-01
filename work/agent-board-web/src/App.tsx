@@ -67,6 +67,7 @@ export default function App() {
     return at <= 0 || now - at <= MAX_HISTORY_AGE_MS;
   }), [data, now]);
   const devices = data?.devices;
+  const readOnly = data?.readOnly === true;
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
   const deviceTasks = useMemo(() => visible.filter(task => actualDevice === "all" || task.deviceId === actualDevice), [visible, actualDevice]);
 
@@ -129,7 +130,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><Radar size={18} /><span>AI 任务观察台</span></div>
+        <div className="brand"><Radar size={18} /><span>LOVOD-Lookout</span></div>
         <div className="kpis">
           {(["needs-you", "working", "failed", "idle"] as TaskStatus[]).map((s) => (
             <button key={s} className={`kpi kpi-${s}${totals[s] ? "" : " zero"}`}
@@ -151,7 +152,7 @@ export default function App() {
           <span className={`live${offline ? " off" : ""}`} title={snap.error}>
             {offline ? <><WifiOff size={12} />后端未连接 · 演示数据</> : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
-          {devices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
+          {devices && !readOnly && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
             <Monitor size={16} /><strong>设备管理</strong><span>{devices.filter(item => item.online).length}/{devices.length}</span>
           </button>}
           <button className="icon-btn lg" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} title="切换主题">
@@ -164,7 +165,8 @@ export default function App() {
         <div className="boot"><div className="spinner" style={{ width: 22, height: 22 }} />正在读取本机 AI 会话…</div>
       ) : (
         <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
-          <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool} onSettings={() => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"} />
+          <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool}
+            onSettings={readOnly ? undefined : () => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"} />
           <section className="list-pane">
             {devices && <div className="device-filter">
               <Monitor size={15} aria-hidden="true" />
@@ -190,8 +192,8 @@ export default function App() {
           </section>
         </main>
       )}
-      {settingsOpen && <ApiSettings onClose={() => setSettingsOpen(false)} />}
-      {devicesOpen && devices && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
+      {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
+      {devicesOpen && devices && !readOnly && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
     </div>
   );
 }

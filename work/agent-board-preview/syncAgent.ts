@@ -7,7 +7,7 @@ import { connect } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import {
-  boardOrigin, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask,
+  boardOrigin, canMigrateSyncUrl, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask,
   SYNC_MAX_FRAME, SYNC_POLL_MS, SYNC_SOCKET_PATH, SyncError, type BoardReply, type BoardRequest,
 } from './syncProtocol.ts';
 
@@ -15,6 +15,8 @@ type Registration = { url: string; id: string; secret: string };
 const config = process.env.BOARD_SYNC_AGENT_STATE || fileURLToPath(new URL('../../logs/sync-agent.json', import.meta.url));
 const board = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const [newUrl, pairCode, label = process.env.BOARD_SYNC_NAME || hostname()] = process.argv.slice(2);
+const migrateTo = process.env.BOARD_SYNC_MIGRATE_URL?.trim();
+if (migrateTo && newUrl) throw new Error('迁移已有配对时请清除命令行中的地址和配对码。');
 let saved: Registration | undefined;
 if (!pairCode) {
   try { saved = JSON.parse(readFileSync(config, 'utf8')); }
@@ -22,14 +24,15 @@ if (!pairCode) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }
-const urlText = newUrl || saved?.url;
+const urlText = newUrl || migrateTo || saved?.url;
 if (!urlText || (!pairCode && !saved)) {
   console.error('首次配对请提供私网看板地址和配对码。');
   process.exit(1);
 }
 const url = new URL(urlText);
 if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
-  || url.pathname !== '/' || url.search || url.hash || url.password || url.username || (saved && saved.url !== url.origin)) {
+  || url.pathname !== '/' || url.search || url.hash || url.password || url.username
+  || (saved && saved.url !== url.origin && !(migrateTo && canMigrateSyncUrl(new URL(saved.url), url)))) {
   throw new Error('同步地址需要是已配对的 HTTPS 入口。');
 }
 const endpoint = new URL(SYNC_SOCKET_PATH, url);
@@ -119,13 +122,16 @@ function connectHub() {
     try {
       const message = JSON.parse(raw.toString());
       if (message.type === 'welcome' && !accepted) {
-        if (saved?.id !== message.id) {
+        if (saved) {
+          if (saved.id !== message.id) throw new Error('Hub returned a different device ID');
+          if (saved.url !== url.origin) save({ ...saved, url: url.origin });
+        } else {
           if (typeof message.id !== 'string' || !/^[\da-f-]{36}$/.test(message.id)
             || typeof message.secret !== 'string' || !/^[\da-f]{64}$/.test(message.secret)) throw new Error('Invalid pairing reply');
           save({ url: url.origin, id: message.id, secret: message.secret });
         }
         accepted = true;
-        console.log('已连接同步看板', url.origin);
+        console.log('已连接 LOVOD-Lookout 同步看板', url.origin);
         void report(ws);
         return;
       }

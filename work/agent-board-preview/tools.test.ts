@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { commandPaths, windowsProcessNames } from './tools.ts';
+import { commandPaths, windowsProcessNames, windowsShortcutPaths } from './tools.ts';
 
 test('Windows Workers can find executables using a mixed-case Path key', () => {
   const first = String.raw`C:\Program Files\Codex`;
@@ -24,4 +24,13 @@ test('tasklist CSV retains desktop process names with spaces and normalizes .exe
     '',
   ].join('\r\n');
   assert.deepEqual([...windowsProcessNames(csv)], ['codex', 'dsh next', 'antigravity']);
+});
+
+test('Windows can look for a closed desktop app in the Start menu', () => {
+  const appData = String.raw`C:\Users\example\AppData\Roaming`;
+  const programs = appData + String.raw`\Microsoft\Windows\Start Menu\Programs`;
+  assert.deepEqual(windowsShortcutPaths(['Antigravity'], { AppData: appData }), [
+    programs + String.raw`\Antigravity.lnk`,
+    programs + String.raw`\Antigravity\Antigravity.lnk`,
+  ]);
 });
