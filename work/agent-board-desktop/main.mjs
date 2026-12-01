@@ -7,6 +7,7 @@ import { desktopDictation } from './dictation.mjs';
 
 const resources = fileURLToPath(new URL('.', import.meta.url));
 const runtime = join(resources, 'work', 'agent-board-preview');
+const frontend = join(resources, 'work', 'agent-board-web', 'dist');
 const icon = join(resources, 'board-192.png');
 const settingsPage = new URL('./sync.html', import.meta.url);
 const existingHub = 'http://127.0.0.1:4781';
@@ -174,11 +175,12 @@ async function start() {
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
+  let localHub;
   try {
     if (!process.argv.includes('--local-only')) {
       const meta = await probe(existingHub, '/api/sync/devices');
       if (Array.isArray(meta.devices) && meta.devices.some(device => device.local)) {
-        localOrigin = existingHub;
+        localHub = existingHub;
         remoteOrigin = safeHttps(meta.url);
         const local = 'http://127.0.0.1:4780';
         const snapshot = await probe(local, '/api/v2/snapshot').catch(() => undefined);
@@ -198,11 +200,9 @@ async function start() {
     await readPairing();
     agent = connector([]);
   } catch {}
-  if (!localOrigin) {
-    desktopBoard = await openDesktopBoard(collectorOrigin, () => pairedDevice);
-    localOrigin = desktopBoard.origin;
-    writeLog('桌面看板 ' + localOrigin + '\n');
-  }
+  desktopBoard = await openDesktopBoard(collectorOrigin, () => pairedDevice, fetch, { hub: localHub, frontend });
+  localOrigin = desktopBoard.origin;
+  writeLog('桌面看板 ' + localOrigin + '\n');
 
   const dictation = desktopDictation(stateDirectory);
   function validateDictationWindow(event) {

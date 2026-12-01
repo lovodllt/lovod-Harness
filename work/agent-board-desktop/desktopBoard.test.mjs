@@ -1,7 +1,30 @@
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { openDesktopBoard } from './desktopBoard.mjs';
+
+test('desktop serves its bundled UI while the existing local hub keeps handling APIs', async t => {
+  const frontend = await mkdtemp(join(tmpdir(), 'lookout-desktop-'));
+  await mkdir(join(frontend, 'assets'));
+  await writeFile(join(frontend, 'index.html'), 'new desktop page');
+  await writeFile(join(frontend, 'assets', 'index-smoke.js'), 'console.log(1);');
+  t.after(() => rm(frontend, { recursive: true, force: true }));
+  const hub = 'http://127.0.0.1:4781';
+  const board = await openDesktopBoard('http://127.0.0.1:4780', () => undefined,
+    async (url, options) => Response.json({ url, origin: options.headers.Origin }), { hub, frontend });
+  t.after(board.close);
+  assert.equal(await (await fetch(board.origin + '/')).text(), 'new desktop page');
+  const asset = await fetch(board.origin + '/assets/index-smoke.js');
+  assert.equal(asset.headers.get('content-type'), 'text/javascript; charset=utf-8');
+  assert.equal(await asset.text(), 'console.log(1);');
+  const path = '/api/v2/tasks/local%7Ccodex%3Asession/messages';
+  assert.deepEqual(await (await fetch(board.origin + path)).json(), { url: hub + path });
+  const post = await fetch(board.origin + path, { method: 'POST', headers: { Origin: board.origin }, body: '{}' });
+  assert.deepEqual(await post.json(), { url: hub + path, origin: hub });
+});
 
 test('desktop shows local tasks while connecting and combines them with each remote computer once', async t => {
   const collector = 'http://127.0.0.1:4780';

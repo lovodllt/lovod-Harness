@@ -1,12 +1,36 @@
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { hostname } from 'node:os';
+import { extname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 function json(response, status, body) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(body));
+}
+
+const frontendTypes = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.webmanifest': 'application/manifest+json',
+};
+
+async function serveFrontend(root, pathname, method, response) {
+  const filename = pathname === '/' ? 'index.html' : pathname.slice(1);
+  const type = Object.hasOwn(frontendTypes, extname(filename)) && frontendTypes[extname(filename)];
+  const file = type && /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-z0-9]+$/.test(filename)
+    && await readFile(join(root, filename)).catch(() => undefined);
+  if (!file) { json(response, 404, { error: '页面不存在。' }); return; }
+  response.writeHead(200, { 'Content-Type': type, 'Content-Length': file.length });
+  response.end(method === 'HEAD' ? undefined : file);
 }
 
 function combine(snapshot, connection, synced) {
@@ -31,7 +55,7 @@ function combine(snapshot, connection, synced) {
   return { ...snapshot, devices, tasks, tools: [...tools.values()], syncStatus: synced.status };
 }
 
-export async function openDesktopBoard(collector, paired, request = fetch) {
+export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend } = {}) {
   let origin;
   let state;
 
@@ -82,8 +106,13 @@ export async function openDesktopBoard(collector, paired, request = fetch) {
         json(response, 403, { error: '请在桌面看板内操作。' });
         return;
       }
+      if (hub && !url.pathname.startsWith('/api/')) {
+        if (post) json(response, 404, { error: '页面不存在。' });
+        else await serveFrontend(frontend, url.pathname, incoming.method, response);
+        return;
+      }
       const connection = paired();
-      if (incoming.method === 'GET' && url.pathname === '/api/v2/snapshot' && connection) {
+      if (!hub && incoming.method === 'GET' && url.pathname === '/api/v2/snapshot' && connection) {
         const synced = refresh(connection);
         const result = await request(collector + '/api/v2/snapshot', { redirect: 'error', signal: AbortSignal.timeout(8000) });
         if (!result.ok) throw new Error('Local collector is unavailable');
@@ -92,7 +121,7 @@ export async function openDesktopBoard(collector, paired, request = fetch) {
       }
       const taskId = /^\/api\/v2\/tasks\/([^/]+)\//.exec(url.pathname)?.[1];
       const remote = url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|'));
-      const destination = remote ? connection?.origin : collector;
+      const destination = hub ?? (remote ? connection?.origin : collector);
       const failure = remote ? '同步主机暂时不可用。' : '本机看板暂时不可用。';
       if (!destination) { json(response, 503, { error: failure }); return; }
       const headers = {};
