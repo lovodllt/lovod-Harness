@@ -79,6 +79,15 @@ export async function requestTask(origin: string, request: BoardRequest, signal?
   return { status: response.status, type: response.headers.get('content-type') || 'application/octet-stream', body: body.toString('base64') };
 }
 
+function compactTokens(tokens: Task['tokens']): Task['tokens'] {
+  if (!tokens) return;
+  const input = typeof tokens.input === 'number' && Number.isSafeInteger(tokens.input) && tokens.input >= 0 ? tokens.input : undefined;
+  const output = typeof tokens.output === 'number' && Number.isSafeInteger(tokens.output) && tokens.output >= 0 ? tokens.output : undefined;
+  const contextPct = typeof tokens.contextPct === 'number' && tokens.contextPct >= 0 && tokens.contextPct <= 100
+    ? tokens.contextPct : undefined;
+  if (input !== undefined || output !== undefined || contextPct !== undefined) return { input, output, contextPct };
+}
+
 export function compactSnapshot(raw: unknown): Snapshot {
   const source = raw as Partial<Snapshot> | null;
   if (!Array.isArray(source?.tasks) || !Array.isArray(source.tools)) throw new SyncError(400, '设备快照不完整。');
@@ -92,7 +101,7 @@ export function compactSnapshot(raw: unknown): Snapshot {
     stage: task.stage && {
       source: task.stage.source === 'llm' ? 'llm' : 'rules', task: label(task.stage.task), progress: label(task.stage.progress, 420), at: task.stage.at,
     },
-    stats: Object.assign(newStats(), task.stats), waiting: task.waiting && { reason: task.waiting.reason },
+    stats: Object.assign(newStats(), task.stats), tokens: compactTokens(task.tokens), waiting: task.waiting && { reason: task.waiting.reason },
   }));
   return {
     generatedAt: Date.now(), summarizer: source.summarizer?.mode === 'llm' ? { mode: 'llm' } : { mode: 'rules' },

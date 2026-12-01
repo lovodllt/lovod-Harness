@@ -11,12 +11,24 @@ test('sync snapshot shares progress while deferring chat and local file context'
       stage: { source: 'rules', task: '跑测试', progress: '已通过三组', raw: 'private' },
       goal: 'private goal', lastMessage: { text: 'private chat' }, cwd: '/private',
       current: { command: 'private command' }, waiting: { reason: 'question', text: 'private question' },
+      tokens: { input: 4_200_000, output: 8_200, contextPct: 62, raw: 'private' },
     }],
   });
   assert.deepEqual(result.tasks[0].stage, { source: 'rules', task: '跑测试', progress: '已通过三组', at: undefined });
   for (const key of ['goal', 'lastMessage', 'cwd', 'current']) assert.ok(!Object.hasOwn(result.tasks[0], key));
   assert.deepEqual(result.tasks[0].waiting, { reason: 'question' });
   assert.equal(result.tasks[0].attachedTo, 'codex:parent');
+  assert.deepEqual(compactSnapshot(result).tasks[0].tokens, { input: 4_200_000, output: 8_200, contextPct: 62 });
+});
+
+test('sync omits missing token statistics and ignores invalid counters', () => {
+  const task = { id: 'codex:job', tool: 'codex', title: 'Job', status: 'working', updatedAt: 1 };
+  const { tasks } = compactSnapshot({ tools: [], tasks: [
+    task, { ...task, tokens: { input: -1, output: '50', contextPct: 150 } }, { ...task, tokens: { output: 0, contextPct: 0 } },
+  ] });
+  assert.equal(tasks[0].tokens, undefined);
+  assert.equal(tasks[1].tokens, undefined);
+  assert.deepEqual(tasks[2].tokens, { input: undefined, output: 0, contextPct: 0 });
 });
 
 test('a sync connector accepts only explicit local task routes', async () => {
