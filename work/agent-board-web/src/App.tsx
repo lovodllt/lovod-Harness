@@ -49,6 +49,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
   const [voiceInput, setVoiceInput] = useState<DictationStatus>();
+  const [voiceStatusError, setVoiceStatusError] = useState(false);
   const [preferences, setPreferences] = useState(readSessionPreferences);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [device, setDevice] = useState("all");
@@ -62,14 +63,15 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
 
   useEffect(() => {
     let current = true;
+    setVoiceStatusError(false);
     void dictation?.status().then(status => {
       if (current) setVoiceInput(status);
-    }).catch(() => {});
+    }).catch(() => { if (current) setVoiceStatusError(true); });
     return () => { current = false; };
   }, [sessionSettingsOpen]);
 
   async function setVoiceEnabled(enabled: boolean) {
-    if (dictation) setVoiceInput(await dictation.setEnabled(enabled));
+    if (dictation) setVoiceInput(await dictation.setEnabled(enabled, voiceInput?.androidSystem === true));
   }
   const summary = data?.summarizer;
   const summaryLabel = summary?.mode !== "llm" ? "规则总结" : summary.error
@@ -256,13 +258,14 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
             {selected && <button type="button" className="mobile-back" onClick={() => setMobileDetail(false)}><ArrowLeft size={16} />任务列表</button>}
             {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
               voiceInput={voiceInput}
+              onVoiceSettings={onConnectionSettings ? () => setSessionSettingsOpen(true) : undefined}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
               connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
         </main>
       )}
       {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
-      {sessionSettingsOpen && <SessionSettings preferences={preferences} voiceInput={voiceInput}
+      {sessionSettingsOpen && <SessionSettings preferences={preferences} voiceInput={voiceInput} voiceStatusError={voiceStatusError}
         onVoiceToggle={setVoiceEnabled} onClose={() => setSessionSettingsOpen(false)} onSave={value => {
         saveSessionPreferences(value);
         setPreferences(value);

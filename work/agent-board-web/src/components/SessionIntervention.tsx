@@ -123,8 +123,8 @@ function mergeConversation(earlier: ConversationEntry[], latest: ConversationEnt
   return [...new Map([...earlier, ...latest].map(entry => [entry.id, entry])).values()];
 }
 
-export function SessionIntervention({ task, connected, messageLimit, voiceInput }: {
-  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus;
+export function SessionIntervention({ task, connected, messageLimit, voiceInput, onVoiceSettings }: {
+  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus; onVoiceSettings?: () => void;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -213,6 +213,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable
     && (!pendingModel || !!controls?.canChangeModel) && !(ANDROID && voiceState);
   const canDictate = !!mode && !!voiceInput?.enabled && voiceInput.available;
+  const micLabel = ANDROID && voiceState ? "结束听写" : canDictate ? "系统听写" : "语音输入设置";
 
   useEffect(() => {
     if (!open) desktopDictationUsed.current = false;
@@ -535,12 +536,11 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
                       }} />
                     <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
                       disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-                    {canDictate && <button type="button" className="chat-attach chat-mic"
-                      aria-label={ANDROID && voiceState ? "结束听写" : "系统听写"}
-                      title={ANDROID && voiceState ? "结束听写" : "系统听写"}
+                    {(canDictate || (ANDROID && !!mode && onVoiceSettings)) && <button type="button" className="chat-attach chat-mic"
+                      aria-label={micLabel} title={micLabel}
                       aria-pressed={ANDROID ? !!voiceState : undefined}
                       disabled={busy || voiceState === "stopping" || (!ANDROID && !!voiceState)}
-                      onClick={() => void toggleDictation()}>
+                      onClick={() => { if (canDictate) void toggleDictation(); else onVoiceSettings?.(); }}>
                       {ANDROID && voiceState ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
                     </button>}
                     {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在原客户端切换模型"}>

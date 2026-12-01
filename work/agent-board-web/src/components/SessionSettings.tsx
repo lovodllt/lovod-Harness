@@ -9,13 +9,13 @@ import {
 const dictationNotes: Record<DictationStatus["provider"], { available: string; unavailable: string }> = {
   windows: { available: "使用 Windows 11 语音键入，需要联网。", unavailable: "当前设备无法启动 Windows 11 语音键入。" },
   myna: { available: "使用当前桌面的 Myna，点麦克风开始或结束听写。", unavailable: "未检测到正在运行的 Myna。你也可以使用已有的桌面听写工具。" },
-  android: { available: "使用 Android 的设备端语音识别，支持的语言取决于手机。", unavailable: "当前设备未提供设备端语音识别，可以使用输入法自带的麦克风。" },
+  android: { available: "使用 Android 的设备端语音识别，支持的语言取决于手机。", unavailable: "此设备未向应用提供系统语音识别，可以使用输入法自带的麦克风。" },
   unsupported: { available: "", unavailable: "当前平台未提供可调用的系统听写。" },
 };
 
-export function SessionSettings({ preferences, voiceInput, onVoiceToggle, onSave, onClose }: {
+export function SessionSettings({ preferences, voiceInput, voiceStatusError, onVoiceToggle, onSave, onClose }: {
   preferences: SessionPreferences; onSave: (value: SessionPreferences) => void; onClose: () => void;
-  voiceInput?: DictationStatus; onVoiceToggle: (enabled: boolean) => Promise<void>;
+  voiceInput?: DictationStatus; voiceStatusError: boolean; onVoiceToggle: (enabled: boolean) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -61,13 +61,14 @@ export function SessionSettings({ preferences, voiceInput, onVoiceToggle, onSave
       {dictation && <>
         <label className="session-voice-toggle">
           <Mic size={16} aria-hidden="true" />
-          <span>启用麦克风输入</span>
+          <span>{voiceInput?.androidSystem ? "启用系统语音输入" : "启用麦克风输入"}</span>
           <input type="checkbox" aria-describedby={`${id}-voice-note`} checked={voiceInput?.enabled ?? false}
-            disabled={voiceSaving || (!voiceInput?.available && !voiceInput?.enabled)}
+            disabled={voiceSaving || voiceStatusError || (!voiceInput?.available && !voiceInput?.enabled)}
             onChange={event => void toggleVoice(event.target.checked)} />
         </label>
-        <p id={`${id}-voice-note`} className="api-note">{voiceInput
-          ? dictationNotes[voiceInput.provider][voiceInput.available ? "available" : "unavailable"]
+        <p id={`${id}-voice-note`} className="api-note">{voiceStatusError ? "无法读取系统语音识别状态，请重新打开会话设置。"
+          : voiceInput?.androidSystem ? "使用手机提供的系统语音识别。启用后，系统服务可能联网处理录音。"
+          : voiceInput ? dictationNotes[voiceInput.provider][voiceInput.available ? "available" : "unavailable"]
           : "正在读取本机的听写支持…"}</p>
         {voiceError && <p className="api-result" role="alert">{voiceError}</p>}
       </>}

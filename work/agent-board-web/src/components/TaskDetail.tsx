@@ -140,9 +140,9 @@ function FilesCard({ task }: { task: Task }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated }: {
+export function TaskDetail({ task, timeline, now, connected, messageLimit, voiceInput, onVoiceSettings, parentTask, relatedTasks, onSelectRelated }: {
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; messageLimit: UserMessageLimit;
-  voiceInput?: DictationStatus;
+  voiceInput?: DictationStatus; onVoiceSettings?: () => void;
   parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void;
 }) {
   return (
@@ -170,7 +170,7 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
       <div className="detail-body">
         <div className="overview">
           <NowCard task={task} now={now} />
-          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} voiceInput={voiceInput} />
+          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} voiceInput={voiceInput} onVoiceSettings={onVoiceSettings} />
           {relatedTasks.length > 0 && <details className="card related-sessions-card">
             <summary><GitFork size={14} />关联会话 <span>{relatedTasks.length}</span><ChevronRight size={14} className="related-sessions-disclosure" /></summary>
             <ul className="related-sessions">

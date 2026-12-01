@@ -5,11 +5,12 @@ export type DictationStatus = {
   provider: "windows" | "myna" | "android" | "unsupported";
   available: boolean;
   enabled: boolean;
+  androidSystem?: boolean;
 };
 
 type DesktopDictation = {
   status(): Promise<DictationStatus>;
-  setEnabled(enabled: boolean): Promise<DictationStatus>;
+  setEnabled(enabled: boolean, allowSystem?: boolean): Promise<DictationStatus>;
   start(): Promise<void>;
 };
 
@@ -21,7 +22,7 @@ declare global {
 
 const android = registerPlugin<{
   status(): Promise<DictationStatus>;
-  setEnabled(options: { enabled: boolean }): Promise<DictationStatus>;
+  setEnabled(options: { enabled: boolean; allowSystem?: boolean }): Promise<DictationStatus>;
   start(): Promise<{ text: string }>;
   stop(): Promise<void>;
   cancel(): Promise<void>;
@@ -29,7 +30,7 @@ const android = registerPlugin<{
 
 export const dictation = ANDROID ? {
   status: () => android.status(),
-  setEnabled: (enabled: boolean) => android.setEnabled({ enabled }),
+  setEnabled: (enabled: boolean, allowSystem?: boolean) => android.setEnabled({ enabled, allowSystem }),
   start: () => android.start(),
   stop: () => android.stop(),
   cancel: () => android.cancel(),
