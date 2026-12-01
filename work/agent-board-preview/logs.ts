@@ -18,6 +18,7 @@ import { geminiCliFolder, geminiCliSeatbeltFolder } from '../agent-lookout/src/c
 import type { Session, SourceId } from '../agent-lookout/src/core/sessions/session.ts';
 import { plausibleTime } from '../agent-lookout/src/core/time.ts';
 import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli } from './activities.ts';
+import { antigravityAppStates, applyAntigravityAppActivity, usableAntigravityTitle } from './antigravityAppState.ts';
 import { createCodexAttachmentReader } from './codexAttachments.ts';
 import { readConversationLog, scanLogLines } from './conversationHistory.ts';
 import { HISTORY_AVAILABLE_MS } from './sessionVisibility.ts';
@@ -74,7 +75,9 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
   const cache = new Map<string, Cached>();
   const headers = new Map<string, Promise<Session | undefined>>();
   const home = homedir();
-  const appBrain = join(appHomeFor(env, home), 'brain');
+  const appHome = appHomeFor(env, home);
+  const appBrain = join(appHome, 'brain');
+  let appStates: ReturnType<typeof antigravityAppStates> = new Map();
   const cliBrain = join(resolve(env.AGENT_LOOKOUT_ANTIGRAVITY_HOME?.trim() || join(home, '.gemini', 'antigravity-cli')), 'brain');
   const codexHome = resolve(env[CODEX_HOME_ENV]?.trim() || env[CODEX_OWN_HOME_ENV]?.trim() || join(home, '.codex'));
   const codexIndex = createSessionIndexReader(join(codexHome, 'session_index.jsonl'), nodeIo);
@@ -140,7 +143,7 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     return files.get(session.id);
   }
 
-  async function read(session: Session, conversationUsers?: number | null): Promise<Activity> {
+  async function readTranscript(session: Session, conversationUsers?: number | null): Promise<Activity> {
     const parser = parsers[session.source as keyof typeof parsers];
     const path = parser ? await locate(session) : undefined;
     if (!path) return empty();
@@ -369,7 +372,19 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     const recent = Date.now() - HISTORY_AVAILABLE_MS;
     const selected = extras.filter(entry => entry.updatedAt >= recent && !known.has(entry.id)).slice(0, 100);
     for (const entry of selected) files.set(entry.id, entry.path);
+    appStates = antigravityAppStates(appHome, discovered);
     const normalized = await Promise.all(discovered.map(async session => {
+      if (session.source === 'antigravity-app') {
+        const state = appStates.get(session.id);
+        let name = usableAntigravityTitle(session.name) ?? state?.title;
+        if (!name) {
+          const path = await locate(session);
+          if (path) name = usableAntigravityTitle((await archived({ source: session.source, id: session.id, path,
+            updatedAt: session.lastWriteAt ?? 0 }))?.name);
+        }
+        return { ...session, name: name ?? 'Antigravity 会话', status: state?.status ?? session.status,
+          statusSince: state?.status && state.status !== session.status ? state.at ?? session.statusSince : session.statusSince };
+      }
       const path = session.source === 'codex' && session.surface === 'vscode' ? files.get(session.id) : undefined;
       return path && await isCodexDesktop(path) ? { ...session, surface: 'desktop' as const } : session;
     }));
@@ -385,5 +400,10 @@ export function createLogReader(env: NodeJS.ProcessEnv) {
     return file ? basename(dirname(file)) : id;
   }
 
-  return { io, read, supplement, sessionId };
+  return {
+    io, supplement, sessionId,
+    async read(session: Session, conversationUsers?: number | null) {
+      return applyAntigravityAppActivity(await readTranscript(session, conversationUsers), appStates.get(session.id));
+    },
+  };
 }
