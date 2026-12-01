@@ -1,16 +1,12 @@
-import { registerPlugin } from "@capacitor/core";
-import { ANDROID } from "./boardTransport";
-
 export type DictationStatus = {
-  provider: "windows" | "myna" | "android" | "unsupported";
+  provider: "windows" | "myna" | "unsupported";
   available: boolean;
   enabled: boolean;
-  androidSystem?: boolean;
 };
 
 type DesktopDictation = {
   status(): Promise<DictationStatus>;
-  setEnabled(enabled: boolean, allowSystem?: boolean): Promise<DictationStatus>;
+  setEnabled(enabled: boolean): Promise<DictationStatus>;
   start(): Promise<void>;
 };
 
@@ -20,21 +16,7 @@ declare global {
   }
 }
 
-const android = registerPlugin<{
-  status(): Promise<DictationStatus>;
-  setEnabled(options: { enabled: boolean; allowSystem?: boolean }): Promise<DictationStatus>;
-  start(): Promise<{ text: string }>;
-  stop(): Promise<void>;
-  cancel(): Promise<void>;
-}>("LookoutDictation");
-
-export const dictation = ANDROID ? {
-  status: () => android.status(),
-  setEnabled: (enabled: boolean, allowSystem?: boolean) => android.setEnabled({ enabled, allowSystem }),
-  start: () => android.start(),
-  stop: () => android.stop(),
-  cancel: () => android.cancel(),
-} : window.lookoutDictation;
+export const dictation = window.lookoutDictation;
 
 export function dictationError(error: unknown, fallback: string) {
   const message = (error as { message?: unknown } | null)?.message;

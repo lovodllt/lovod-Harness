@@ -1,5 +1,5 @@
 import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, X } from "lucide-react";
 import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
@@ -123,8 +123,8 @@ function mergeConversation(earlier: ConversationEntry[], latest: ConversationEnt
   return [...new Map([...earlier, ...latest].map(entry => [entry.id, entry])).values()];
 }
 
-export function SessionIntervention({ task, connected, messageLimit, voiceInput, onVoiceSettings }: {
-  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus; onVoiceSettings?: () => void;
+export function SessionIntervention({ task, connected, messageLimit, voiceInput }: {
+  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -141,7 +141,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const [open, setOpen] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
   const [draft, setDraft] = useState("");
-  const [voiceState, setVoiceState] = useState<"active" | "stopping">();
+  const [startingDictation, setStartingDictation] = useState(false);
   const [model, setModel] = useState("");
   const [changingModel, setChangingModel] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -216,9 +216,8 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const composerPlaceholder = mode ? "给当前会话发消息…" : history.data?.reason ?? "正在读取会话…";
   const canSubmit = !!mode && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable
-    && (!pendingModel || !!controls?.canChangeModel) && !(ANDROID && voiceState);
+    && (!pendingModel || !!controls?.canChangeModel);
   const canDictate = !!mode && !!voiceInput?.enabled && voiceInput.available;
-  const micLabel = ANDROID && voiceState ? "结束听写" : canDictate ? "系统听写" : "语音输入设置";
 
   useEffect(() => {
     if (!open) desktopDictationUsed.current = false;
@@ -227,8 +226,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
       if (!voiceRequest.current) return;
       voiceRequest.current.abort();
       voiceRequest.current = undefined;
-      setVoiceState(undefined);
-      if (dictation && "cancel" in dictation) void dictation.cancel().catch(() => {});
+      setStartingDictation(false);
     };
   }, [open, canDictate]);
 
@@ -310,40 +308,25 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
     setError("");
   }
 
-  async function toggleDictation() {
+  async function startDictation() {
     const input = textarea.current;
-    if (!dictation || !input || !canDictate || busy) return;
-    if (voiceRequest.current) {
-      if ("stop" in dictation && voiceState === "active") {
-        setVoiceState("stopping");
-        try { await dictation.stop(); }
-        catch (error) { setError(dictationError(error, "无法结束听写。")); }
-      }
-      return;
-    }
+    if (!dictation || !input || !canDictate || busy || voiceRequest.current) return;
 
     const request = new AbortController();
     voiceRequest.current = request;
-    setVoiceState("active");
+    setStartingDictation(true);
     setError("");
-    if (!ANDROID) {
-      // System voice commands can press Enter. Require the send button after starting dictation.
-      desktopDictationUsed.current = true;
-      input.focus();
-    }
+    // System voice commands can press Enter. Require the send button after starting dictation.
+    desktopDictationUsed.current = true;
+    input.focus();
     try {
-      const result = await dictation.start();
-      if (request.signal.aborted || !result?.text) return;
-      const { value, selectionStart, selectionEnd } = input;
-      const space = MAX_DRAFT_LENGTH - (value.length - selectionEnd + selectionStart);
-      const text = result.text.slice(0, space);
-      if (text) updateDraft(value.slice(0, selectionStart) + text + value.slice(selectionEnd));
+      await dictation.start();
     } catch (error) {
       if (!request.signal.aborted) setError(dictationError(error, "无法启动系统听写。"));
     } finally {
       if (voiceRequest.current === request) {
         voiceRequest.current = undefined;
-        setVoiceState(undefined);
+        setStartingDictation(false);
       }
     }
   }
@@ -548,12 +531,9 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                       }} />
                     <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
                       disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-                    {(canDictate || (ANDROID && !!mode && onVoiceSettings)) && <button type="button" className="chat-attach chat-mic"
-                      aria-label={micLabel} title={micLabel}
-                      aria-pressed={ANDROID ? !!voiceState : undefined}
-                      disabled={busy || voiceState === "stopping" || (!ANDROID && !!voiceState)}
-                      onClick={() => { if (canDictate) void toggleDictation(); else onVoiceSettings?.(); }}>
-                      {ANDROID && voiceState ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
+                    {canDictate && <button type="button" className="chat-attach" aria-label="系统听写" title="系统听写"
+                      disabled={busy || startingDictation} onClick={() => void startDictation()}>
+                      <Mic size={17} aria-hidden="true" />
                     </button>}
                     {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在原客户端切换模型"}>
                       <select aria-label="模型" value={pickedModel} disabled={!controls.canChangeModel || busy || changingModel}
@@ -568,9 +548,6 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                     </button>
                   </div>
                 </div>
-                {ANDROID && voiceState && <p className="chat-voice-status" role="status">
-                  {voiceState === "stopping" ? "正在转写…" : "正在听写…"}
-                </p>}
                 {composerIssue && <p className="chat-error" role="alert">{composerIssue}</p>}
               </form>
             ) : <footer className="chat-readonly">{history.data?.reason ?? "当前会话仅支持查看。"}</footer>}

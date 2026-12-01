@@ -71,7 +71,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }, [sessionSettingsOpen]);
 
   async function setVoiceEnabled(enabled: boolean) {
-    if (dictation) setVoiceInput(await dictation.setEnabled(enabled, voiceInput?.androidSystem === true));
+    if (dictation) setVoiceInput(await dictation.setEnabled(enabled));
   }
   const summary = data?.summarizer;
   const summaryLabel = summary?.mode !== "llm" ? "规则总结" : summary.error
@@ -258,7 +258,6 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
             {selected && <button type="button" className="mobile-back" onClick={() => setMobileDetail(false)}><ArrowLeft size={16} />任务列表</button>}
             {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
               voiceInput={voiceInput}
-              onVoiceSettings={onConnectionSettings ? () => setSessionSettingsOpen(true) : undefined}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
               connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
