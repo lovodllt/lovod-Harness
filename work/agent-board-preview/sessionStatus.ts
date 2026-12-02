@@ -17,12 +17,17 @@ export function resolveTaskStatus(session: Session, activity?: Activity) {
   const open = session.alive !== false && !session.stale
     && (original === 'working' || (original === 'idle' && session.alive === true));
   if (open && activity?.waiting && !activity.outcome) status = 'needs-you';
+  const endedAt = activity?.turn?.endedAt;
+  const quietCodexTurn = original === 'unknown' && session.source === 'codex' && session.alive !== false
+    && endedAt !== undefined && (activity?.outcome === 'done' || activity?.outcome === 'aborted');
+  if (quietCodexTurn) status = 'idle';
   if (activity?.outcome === 'failed' && status !== 'needs-you' && status !== 'working') status = 'failed';
 
   const at = status === original ? (session.statusSince ?? undefined)
     : status === 'needs-you' ? activity?.steps.find(step => step.kind === 'approval' && step.state === 'running')?.at
-      : activity?.turn?.endedAt;
-  const basis = status === 'unknown' && activity?.outcome === 'done'
+      : endedAt;
+  const basis = quietCodexTurn ? '日志确认最近一轮已结束，当前没有确认在运行的回合。'
+    : status === 'unknown' && activity?.outcome === 'done'
     ? '最近一轮已完成，会话是否仍打开尚未确认。'
     : status === 'unknown' && activity?.outcome === 'aborted'
       ? '最近一轮已中断，会话是否仍打开尚未确认。'

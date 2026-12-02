@@ -23,6 +23,13 @@ test('a completed turn cannot close an unconfirmed session or overwrite an obser
   assert.equal(resolveTaskStatus(observation('finished', false), activity('done')).status, 'finished');
   assert.equal(resolveTaskStatus(observation('working'), activity('failed')).status, 'working');
 });
+test('a confirmed Codex turn end makes an unclassified session idle', () => {
+  const terminal = { ...activity('done'), turn: { startedAt: 900, endedAt: 1100 } };
+  assert.equal(resolveTaskStatus(observation('unknown'), terminal).status, 'idle');
+  assert.equal(resolveTaskStatus(observation('unknown'), terminal).statusSince, 1100);
+  assert.equal(resolveTaskStatus(observation('unknown', false), terminal).status, 'unknown');
+  assert.equal(resolveTaskStatus(observation('working', true), terminal).status, 'working');
+});
 test('historical open calls are not presented as running or as approvals on a closed session', () => {
   const approval = { ...step, kind: 'approval' as const };
   const waiting = { ...activity(), waiting: { reason: 'permission' as const }, steps: [approval] };
