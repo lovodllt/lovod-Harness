@@ -46,7 +46,7 @@ test('Claude uses remaining percentages from subscription rolling windows and om
   assert.equal(parseStatuslineQuota('claude', { rate_limits: { five_hour: { used_percentage: -3 } } }, now, {}), undefined);
 });
 
-test('Status line quota caches contain only metrics and stale or replaced data disappears', async t => {
+test('Status line caches keep only metrics and expire each quota at its own reset', async t => {
   const geminiDir = await mkdtemp(join(tmpdir(), 'board-statusline-gemini-'));
   const claudeDir = await mkdtemp(join(tmpdir(), 'board-statusline-claude-'));
   t.after(() => Promise.all([geminiDir, claudeDir].map(path => rm(path, { recursive: true, force: true }))));
@@ -60,7 +60,14 @@ test('Status line quota caches contain only metrics and stale or replaced data d
   assert.deepEqual(Object.keys(await readStatuslineQuotas(now, env)).sort(), ['claude', 'gemini']);
   await writeFile(join(claudeDir, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://relay.example.test' } }));
   assert.deepEqual(Object.keys(await readStatuslineQuotas(now, env)), ['gemini']);
-  assert.deepEqual(await readStatuslineQuotas(now + 21 * 60_000, env), {});
+  assert.deepEqual(await readStatuslineQuotas(now + 21 * 60_000, env), {
+    gemini: { updatedAt: now, weekly: { remainingPct: 75, resetsAt: reset } },
+  });
+  assert.deepEqual(await readStatuslineQuotas(reset, env), {});
+  const geminiSettings = join(geminiDir, 'settings.json');
+  await writeFile(geminiSettings, JSON.stringify({ modelProvider: 'gemini' }));
+  assert.deepEqual(await readStatuslineQuotas(now, env), {});
+  await writeFile(geminiSettings, '{}');
   await writeStatuslineQuota('gemini', { ...gemini, plan_tier: undefined }, now + 1000, env);
   assert.deepEqual(await readStatuslineQuotas(now + 1000, env), {});
 });

@@ -5,7 +5,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const cacheName = 'lovod-lookout-quota.json';
-const cacheMaxAge = 20 * 60_000;
+const maxAgeWithoutReset = 20 * 60_000;
 const settingsLimit = 1024 * 1024;
 const providers = ['gemini', 'claude'];
 const antigravityPlans = new Set([
@@ -22,15 +22,19 @@ export function statuslineHome(provider, env = process.env, home = homedir()) {
     : resolve(env.AGENT_LOOKOUT_CLAUDE_HOME?.trim() || env.CLAUDE_CONFIG_DIR?.trim() || join(home, '.claude'));
 }
 
-function blockedEnvironment(provider, env) {
+export function blockedEnvironment(provider, env) {
   const flags = provider === 'gemini'
-    ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL']
+    ? ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_VERTEX_BASE_URL', 'AGY_ADC_AUTH']
     : ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
       'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'];
   return flags.some(key => {
     const value = env?.[key];
     return typeof value === 'string' && value.trim() !== '' && !/^(?:0|false|no)$/i.test(value.trim());
   });
+}
+
+export function blockedSettings(provider, settings) {
+  return (provider === 'gemini' && settings.modelProvider === 'gemini') || blockedEnvironment(provider, settings.env);
 }
 
 function geminiWindow(bucketId) {
@@ -78,7 +82,7 @@ async function readJson(path, limit) {
   return JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''));
 }
 
-async function readSettings(home) {
+export async function readSettings(home) {
   return readJson(join(home, 'settings.json'), settingsLimit).catch(error => {
     if (error.code === 'ENOENT') return {};
     throw error;
@@ -100,14 +104,15 @@ export async function readStatuslineQuotaFile(provider, now = Date.now(), env = 
   const home = statuslineHome(provider, env);
   try {
     const data = await readJson(join(home, cacheName), 1024);
-    if (!record(data) || !Number.isSafeInteger(data.updatedAt) || data.updatedAt > now + 30_000 || now - data.updatedAt > cacheMaxAge) return;
+    if (!record(data) || !Number.isSafeInteger(data.updatedAt) || data.updatedAt <= 0 || data.updatedAt > now + 30_000) return;
     const settings = await readSettings(home);
-    if (!record(settings) || blockedEnvironment(provider, settings.env)) return;
+    if (!record(settings) || blockedSettings(provider, settings)) return;
     const quota = { updatedAt: data.updatedAt };
     for (const kind of ['fiveHour', 'weekly']) {
       const window = data[kind];
       if (!record(window) || !percentage(window.remainingPct)) continue;
-      if (window.resetsAt != null && (!Number.isSafeInteger(window.resetsAt) || window.resetsAt <= now)) continue;
+      if (window.resetsAt == null ? now - data.updatedAt > maxAgeWithoutReset
+        : !Number.isSafeInteger(window.resetsAt) || window.resetsAt <= now) continue;
       quota[kind] = { remainingPct: window.remainingPct, ...(window.resetsAt != null ? { resetsAt: window.resetsAt } : {}) };
     }
     if (quota.fiveHour || quota.weekly) return quota;
@@ -118,7 +123,7 @@ export async function writeStatuslineQuota(provider, payload, now = Date.now(), 
   const home = statuslineHome(provider, env);
   const path = join(home, cacheName);
   const settings = await readSettings(home);
-  const quota = record(settings) && !blockedEnvironment(provider, settings.env)
+  const quota = record(settings) && !blockedSettings(provider, settings)
     ? parseStatuslineQuota(provider, payload, now, env) : undefined;
   if (!quota) {
     await rm(path, { force: true });
@@ -151,7 +156,7 @@ export async function setupStatuslineQuota(provider, env = process.env, platform
   const settings = await readSettings(home);
   if (!record(settings)) throw new Error('The existing settings are not a JSON object.');
   if (Object.hasOwn(settings, 'statusLine')) return 'kept';
-  if (blockedEnvironment(provider, env) || blockedEnvironment(provider, settings.env)) return 'api';
+  if (blockedEnvironment(provider, env) || blockedSettings(provider, settings)) return 'api';
   settings.statusLine = {
     type: 'command',
     command: bridgeCommand(provider, fileURLToPath(import.meta.url), platform),

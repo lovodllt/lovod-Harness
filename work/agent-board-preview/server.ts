@@ -14,6 +14,7 @@ import { createSessionMessages, SessionMessageError, type MessageEvents } from '
 import { parseTimelineBytes } from './timelineBudget.ts';
 import { readCodexQuota } from './codexQuota.ts';
 import { readStatuslineQuotas } from './statuslineQuota.ts';
+import { readAntigravityQuota } from './antigravityQuota.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import type { Activity, Snapshot, SubscriptionQuota, Task, ToolQuotas } from './types.ts';
 
@@ -34,6 +35,8 @@ let snapshot: Snapshot | undefined;
 let snapshotJson: string | undefined;
 let codexQuota: SubscriptionQuota | undefined;
 let nextCodexCheck = 0;
+let geminiQuota: SubscriptionQuota | undefined;
+let nextGeminiCheck = 0;
 let quotas: ToolQuotas | undefined;
 let readingQuotas = false;
 let ready: () => void;
@@ -43,6 +46,19 @@ const pending = new Map<number, (value: { status: number; body: unknown }) => vo
 
 function publishSnapshot() {
   if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, quotas: compactQuotas(quotas) });
+}
+
+async function checkGeminiQuota(statusline?: SubscriptionQuota) {
+  if (!statusline) {
+    geminiQuota = undefined;
+    nextGeminiCheck = 0;
+    return;
+  }
+  if (Date.now() >= nextGeminiCheck) {
+    nextGeminiCheck = Date.now() + 5 * 60_000;
+    geminiQuota = await readAntigravityQuota(true).catch(() => undefined) ?? geminiQuota;
+  }
+  return geminiQuota && geminiQuota.updatedAt > statusline.updatedAt ? geminiQuota : statusline;
 }
 
 async function refreshQuotas() {
@@ -58,7 +74,7 @@ async function refreshQuotas() {
     const [codex, statusline] = await Promise.all([
       checkCodex(), readStatuslineQuotas().catch(() => undefined),
     ]);
-    quotas = { ...statusline, codex };
+    quotas = { ...statusline, codex, gemini: await checkGeminiQuota(statusline?.gemini) };
     publishSnapshot();
   } finally {
     readingQuotas = false;
