@@ -44,19 +44,28 @@ async function serveFrontend(root, pathname, method, response) {
   response.end(method === 'HEAD' ? undefined : file);
 }
 
+const reconnectGrace = 30_000;
+
 function combine(snapshot, connection, synced) {
   const remote = synced.snapshot;
-  const online = synced.status === 'online';
+  const syncStatus = synced.lastSeen !== undefined && Date.now() - synced.lastSeen >= reconnectGrace
+    ? 'offline' : synced.status;
+  const online = syncStatus === 'online';
+  const reconnecting = syncStatus === 'reconnecting';
+  const recent = online || reconnecting;
   const device = remote?.devices.find(item => item.id === connection.id)
     ?? { id: connection.id, name: hostname(), local: false };
   const devices = [...(remote?.devices.filter(item => item.id !== device.id) ?? []).map(item => ({
-    ...item, online: online && item.online, quotas: online && item.online ? item.quotas : undefined,
-  })), { ...device, online: true, quotas: snapshot.quotas }];
+    ...item, online: online && item.online,
+    reconnecting: ((reconnecting && item.online) || (recent && item.reconnecting)) || undefined,
+    quotas: online && item.online ? item.quotas : undefined,
+  })), { ...device, online: true, reconnecting: undefined, quotas: snapshot.quotas }];
   const quotas = Object.assign({}, ...devices.map(item => item.quotas));
   const tasks = [
     ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true })),
     ...(remote?.tasks.filter(task => task.deviceId !== device.id) ?? []).map(task => ({
       ...task, deviceOnline: online && task.deviceOnline !== false,
+      deviceReconnecting: ((reconnecting && task.deviceOnline !== false) || (recent && task.deviceReconnecting)) || undefined,
     })),
   ];
   const tools = new Map(snapshot.tools.map(tool => [tool.id, tool]));
@@ -65,7 +74,7 @@ function combine(snapshot, connection, synced) {
     tools.set(tool.id, local ? { ...local, surfaces: [...new Set([...local.surfaces, ...tool.surfaces])] } : tool);
   }
   return { ...snapshot, devices, tasks, tools: [...tools.values()],
-    quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus: synced.status };
+    quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus, syncLastSeen: synced.lastSeen };
 }
 
 export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, requestTimeout = 20_000 } = {}) {
@@ -91,9 +100,10 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
             throw new Error('Hub response is incomplete');
           }
           current.snapshot = snapshot;
+          current.lastSeen = Date.now();
           current.status = 'online';
         } catch {
-          current.status = 'offline';
+          current.status = current.snapshot ? 'reconnecting' : 'offline';
         } finally {
           deadline.clear();
           current.pending = undefined;

@@ -49,6 +49,7 @@ export type Task = {
   deviceId?: string;
   deviceName?: string;
   deviceOnline?: boolean;
+  deviceReconnecting?: boolean;
   status: TaskStatus;
   statusSince?: number;
   statusBasis?: string;
@@ -74,7 +75,8 @@ export type Task = {
 export type Snapshot = {
   generatedAt: number;
   readOnly?: boolean;
-  syncStatus?: "connecting" | "online" | "offline";
+  syncStatus?: "connecting" | "online" | "reconnecting" | "offline";
+  syncLastSeen?: number;
   devices?: SyncDevice[];
   summarizer: {
     mode: "rules" | "llm"; model?: string; error?: string;
@@ -85,7 +87,7 @@ export type Snapshot = {
   tasks: Task[];
   quotas?: ToolQuotas;
 };
-export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number; quotas?: ToolQuotas };
+export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas };
 
 export type Timeline = { id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean };
 

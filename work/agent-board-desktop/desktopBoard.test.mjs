@@ -42,6 +42,7 @@ test('desktop shows local tasks while connecting and combines them with each rem
   };
   const remote = {
     devices: [{ id: 'local', name: 'Linux', online: true, quotas: { codex: remoteQuota, gemini: remoteQuota } },
+      { id: 'offline', name: 'Offline computer', online: false },
       { id: 'pc', name: 'Windows', online: true, quotas: { claude: remoteQuota } }],
     tasks: [{ id: 'local|codex:other', deviceId: 'local', deviceName: 'Linux' }, { id: 'pc|codex:live', deviceId: 'pc', title: 'Old title' }],
     tools: [{ id: 'codex', surfaces: ['桌面端'] }, { id: 'gemini', surfaces: ['CLI'] }],
@@ -91,10 +92,33 @@ test('desktop shows local tasks while connecting and combines them with each rem
 
   now += 3000;
   remoteSnapshot = Promise.resolve(new Response(null, { status: 503 }));
+  const reconnecting = await snapshot();
+  assert.equal(reconnecting.syncStatus, 'reconnecting');
+  assert.equal(reconnecting.syncLastSeen, now - 3000);
+  assert.deepEqual(reconnecting.tasks.map(task => task.deviceOnline), [true, false]);
+  assert.equal(reconnecting.tasks[1].deviceReconnecting, true);
+  assert.equal(reconnecting.devices[0].reconnecting, true);
+  assert.equal(reconnecting.devices.find(device => device.id === 'offline').reconnecting, undefined);
+  assert.deepEqual(reconnecting.quotas, { codex: localQuota });
+
+  now += 27_000;
+  remoteSnapshot = Promise.resolve(new Response(null, { status: 503 }));
   const offline = await snapshot();
   assert.equal(offline.syncStatus, 'offline');
   assert.deepEqual(offline.tasks.map(task => task.deviceOnline), [true, false]);
+  assert.equal(offline.tasks[1].deviceReconnecting, undefined);
+  assert.equal(offline.syncLastSeen, now - 30_000);
   assert.deepEqual(offline.quotas, { codex: localQuota });
+
+  now += 3000;
+  remoteSnapshot = Promise.resolve(Response.json(remote));
+  await snapshot();
+  await setImmediate();
+  const recovered = await snapshot();
+  assert.equal(recovered.syncStatus, 'online');
+  assert.equal(recovered.syncLastSeen, now);
+  assert.equal(recovered.tasks[1].deviceOnline, true);
+  assert.equal(recovered.tasks[1].deviceReconnecting, undefined);
 });
 
 test('desktop contains upstream timeouts before headers and during a response', async t => {

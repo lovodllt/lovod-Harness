@@ -132,6 +132,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const devices = data?.devices;
   const readOnly = data?.readOnly === true;
   const syncStatus = data?.syncStatus;
+  const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
   const canManageDevices = devices && !readOnly && (!syncStatus || syncStatus === "online");
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
   const allDeviceTasks = useMemo(() => (data?.tasks ?? []).filter(task => actualDevice === "all" || task.deviceId === actualDevice),
@@ -269,7 +270,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
           )}
           <span className={`live${offline || syncStatus === "offline" ? " off" : ""}`} title={snap.error}>
             {offline ? <><WifiOff size={12} />{onConnectionSettings ? "看板离线" : "后端未连接 · 演示数据"}</>
-              : syncStatus === "offline" ? <><WifiOff size={12} />远程同步暂不可用</>
+              : syncStatus === "offline" ? <><WifiOff size={12} />远程同步暂不可用{syncAge}</>
+              : syncStatus === "reconnecting" ? <>远程同步重连中{syncAge}</>
               : syncStatus === "connecting" ? "正在连接同步主机"
               : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
@@ -301,7 +303,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               <Monitor size={15} aria-hidden="true" />
               <select aria-label="筛选电脑" value={actualDevice} onChange={event => { setDevice(event.target.value); setMobileDetail(false); }}>
                 <option value="all">所有电脑</option>
-                {devices.map(item => <option key={item.id} value={item.id}>{item.name}{item.online ? "" : "（离线）"}</option>)}
+                {devices.map(item => <option key={item.id} value={item.id}>{item.name}{item.online ? "" : item.reconnecting ? "（重连中）" : "（离线）"}</option>)}
               </select>
             </div>}
             <div className="filters">
