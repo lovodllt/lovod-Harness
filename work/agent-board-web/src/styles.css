@@ -227,7 +227,7 @@ pre, code { font-family: var(--mono); }
 
 .task-roots, .task-children { list-style: none; margin: 0; padding: 0; }
 .task-node-row {
-  display: flex; align-items: flex-start; gap: 3px; margin: 1px 6px;
+  position: relative; display: flex; margin: 1px 6px;
   border: 1px solid transparent; border-radius: var(--r);
 }
 .task-node-row.selected { background: var(--select); border-color: var(--select-line); }
@@ -236,8 +236,12 @@ pre, code { font-family: var(--mono); }
   padding: 9px 10px 9px 12px; border-radius: var(--r); position: relative;
 }
 .task-node-row:not(.selected):hover { background: var(--hover); }
+.task-node-row.has-branches { --branch-toggle-width: 56px; }
+.task-node-row.has-branches .tr-top { padding-inline-end: var(--branch-toggle-width); }
 .task-branch-toggle {
-  display: inline-flex; align-items: center; gap: 4px; padding: 0 5px; min-height: 27px; margin: 5px 2px 0 0;
+  position: absolute; inset-block-start: 5px; inset-inline-end: 7px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  width: var(--branch-toggle-width); height: 24px;
   border-radius: 5px; color: var(--text-2); font-size: 11px;
 }
 .task-branch-toggle:hover, .parent-session-link:hover { background: var(--hover); color: var(--accent); }

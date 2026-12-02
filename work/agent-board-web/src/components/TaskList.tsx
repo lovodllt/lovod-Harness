@@ -135,14 +135,15 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
 
   function renderBranch({ task, children }: TaskBranch) {
     const selected = task.id === selectedId;
+    const hasBranches = children.length > 0;
     const expanded = !collapsed.has(task.id);
     const branchId = `task-branch-${encodeURIComponent(task.id)}`;
     const toggleLabel = `${expanded ? "折叠" : "展开"}关联会话 · ${task.title}`;
     return (
       <li key={task.id}>
-        <div className={`task-node-row${selected ? " selected" : ""}`}>
+        <div className={`task-node-row${selected ? " selected" : ""}${hasBranches ? " has-branches" : ""}`}>
           <Row task={task} selected={selected} onSelect={() => onSelect(task.id)} onMenu={showMenu} now={now} />
-          {children.length > 0 && (
+          {hasBranches && (
             <button type="button" className="task-branch-toggle" aria-expanded={expanded} aria-controls={branchId}
               aria-label={toggleLabel} title={toggleLabel} onClick={() => onToggleBranch(task.id)}>
               <GitFork size={13} aria-hidden="true" />
@@ -151,7 +152,7 @@ export function TaskList({ groups, grouped, selectedId, onSelect, now, collapsed
             </button>
           )}
         </div>
-        {children.length > 0 && <ul className="task-children" id={branchId} hidden={!expanded}>{expanded && children.map(renderBranch)}</ul>}
+        {hasBranches && <ul className="task-children" id={branchId} hidden={!expanded}>{expanded && children.map(renderBranch)}</ul>}
       </li>
     );
   }
