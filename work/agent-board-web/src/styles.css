@@ -178,7 +178,6 @@ pre, code { font-family: var(--mono); }
 .tool-quota-mark .toolmark { border: none; background: none; }
 .tool-quota-rings { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; fill: none; stroke-width: 2; }
 .tool-quota-track { stroke: var(--line); }
-.tool-quota-ring { transform: rotate(-90deg); transform-origin: center; }
 .quota-weekly { stroke: #198960; }
 .quota-fiveHour { stroke: #9c7cde; }
 [data-theme="dark"] .quota-weekly { stroke: #43d49b; }

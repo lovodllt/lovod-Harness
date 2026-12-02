@@ -72,8 +72,10 @@ export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessi
                 <svg viewBox="0 0 28 28" className="tool-quota-rings" aria-hidden="true" focusable="false">
                   <circle cx="14" cy="14" r="12.75" className="tool-quota-track" />
                   {windows.sort((left, right) => right.remaining - left.remaining).map(({ key, remaining }) =>
-                    remaining > 0 && <circle key={key} cx="14" cy="14" r="12.75" pathLength="100"
-                      className={`tool-quota-ring quota-${key}`} strokeDasharray={remaining === 100 ? undefined : `${remaining} 100`} />)}
+                    remaining > 0 && <path key={key} pathLength="100"
+                      d="M 14 1.25 A 12.75 12.75 0 1 0 14 26.75 A 12.75 12.75 0 1 0 14 1.25"
+                      className={`tool-quota-ring quota-${key}`}
+                      strokeDasharray={remaining === 100 ? undefined : `0 ${100 - remaining} ${remaining} 0`} />)}
                 </svg>
               </span>
             ) : <ToolMark tool={t.id} />}
