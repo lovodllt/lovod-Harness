@@ -11,6 +11,17 @@ function json(response, status, body) {
   response.end(JSON.stringify(body));
 }
 
+export function requestDeadline(ms, clientSignal) {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), ms);
+  timer.unref();
+  return {
+    signal: clientSignal ? AbortSignal.any([clientSignal, deadline.signal]) : deadline.signal,
+    expired: () => deadline.signal.aborted,
+    clear: () => clearTimeout(timer),
+  };
+}
+
 const frontendTypes = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -57,7 +68,7 @@ function combine(snapshot, connection, synced) {
     quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus: synced.status };
 }
 
-export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend } = {}) {
+export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend, requestTimeout = 20_000 } = {}) {
   let origin;
   let state;
 
@@ -69,9 +80,10 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
     if (!current.pending && Date.now() - current.attemptedAt >= 2200) {
       current.attemptedAt = Date.now();
       current.pending = (async () => {
+        const deadline = requestDeadline(10_000);
         try {
           const result = await request(current.origin + '/api/v2/snapshot', {
-            redirect: 'error', signal: AbortSignal.timeout(10_000),
+            redirect: 'error', signal: deadline.signal,
           });
           if (!result.ok) throw new Error('Hub is unavailable');
           const snapshot = await result.json();
@@ -83,6 +95,7 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         } catch {
           current.status = 'offline';
         } finally {
+          deadline.clear();
           current.pending = undefined;
         }
       })();
@@ -95,6 +108,12 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('X-Frame-Options', 'DENY');
     response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    const client = new AbortController();
+    response.once('close', () => {
+      if (!response.writableFinished) client.abort();
+    });
+    let deadline;
+    let failure = '看板暂时无法读取任务。';
     try {
       const path = incoming.url ?? '/';
       const url = new URL(path, origin);
@@ -116,7 +135,10 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       const connection = paired();
       if (!hub && incoming.method === 'GET' && url.pathname === '/api/v2/snapshot' && connection) {
         const synced = refresh(connection);
-        const result = await request(collector + '/api/v2/snapshot', { redirect: 'error', signal: AbortSignal.timeout(8000) });
+        deadline = requestDeadline(8000, client.signal);
+        const result = await request(collector + '/api/v2/snapshot', {
+          redirect: 'error', signal: deadline.signal,
+        });
         if (!result.ok) throw new Error('Local collector is unavailable');
         json(response, 200, combine(await result.json(), connection, synced));
         return;
@@ -124,7 +146,7 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       const taskId = /^\/api\/v2\/tasks\/([^/]+)\//.exec(url.pathname)?.[1];
       const remote = url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|'));
       const destination = hub ?? (remote ? connection?.origin : collector);
-      const failure = remote ? '同步主机暂时不可用。' : '本机看板暂时不可用。';
+      failure = remote ? '同步主机暂时不可用。' : '本机看板暂时不可用。';
       if (!destination) { json(response, 503, { error: failure }); return; }
       const headers = {};
       if (post) {
@@ -134,11 +156,15 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
           if (typeof incoming.headers[name] === 'string') headers[name] = incoming.headers[name];
         }
       }
+      deadline = requestDeadline(requestTimeout, client.signal);
       const result = await request(destination + url.pathname + url.search, {
-        method: incoming.method, headers, redirect: 'error', signal: AbortSignal.timeout(20_000),
-        ...(post ? { body: incoming, duplex: 'half' } : {}),
-      }).catch(() => undefined);
-      if (!result) { json(response, 502, { error: failure }); return; }
+        method: incoming.method, headers, redirect: 'error', signal: deadline.signal,
+        // Keep fetch cancellation on the stream adapter instead of its async-iterator wrapper.
+        ...(post ? {
+          body: Readable.toWeb(incoming, { strategy: { highWaterMark: incoming.readableHighWaterMark, size: chunk => chunk.length } }),
+          duplex: 'half',
+        } : {}),
+      });
       for (const name of ['content-type', 'content-disposition']) {
         const value = result.headers.get(name);
         if (value) response.setHeader(name, value);
@@ -147,8 +173,13 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
       if (result.body) await pipeline(Readable.fromWeb(result.body), response);
       else response.end();
     } catch {
-      if (response.headersSent) response.end();
-      else json(response, 502, { error: '看板暂时无法读取任务。' });
+      const timedOut = deadline?.expired();
+      if (timedOut) console.warn('[desktop-board] ' + (response.headersSent ? '接收上游响应时超时' : '等待上游响应时超时'));
+      if (response.destroyed || response.writableEnded) return;
+      if (response.headersSent) response.destroy();
+      else json(response, timedOut ? 504 : 502, { error: timedOut ? '看板请求超时，请重试。' : failure });
+    } finally {
+      deadline?.clear();
     }
   });
   server.listen(0, '127.0.0.1');

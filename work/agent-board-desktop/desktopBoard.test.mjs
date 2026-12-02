@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -93,4 +95,68 @@ test('desktop shows local tasks while connecting and combines them with each rem
   assert.equal(offline.syncStatus, 'offline');
   assert.deepEqual(offline.tasks.map(task => task.deviceOnline), [true, false]);
   assert.deepEqual(offline.quotas, { codex: localQuota });
+});
+
+test('desktop contains upstream timeouts before headers and during a response', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const upstream = createServer((request, response) => {
+    if (request.url === '/api/slow') return;
+    if (request.url === '/api/partial') {
+      response.writeHead(200, { 'Content-Type': 'text/plain' });
+      response.write('partial response');
+      return;
+    }
+    response.end('ok');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const board = await openDesktopBoard('http://127.0.0.1:' + upstream.address().port, () => undefined,
+    undefined, { requestTimeout: 250 });
+  t.after(board.close);
+  const slow = await fetch(board.origin + '/api/slow');
+  assert.equal(slow.status, 504);
+  assert.deepEqual(await slow.json(), { error: '看板请求超时，请重试。' });
+  const partial = await fetch(board.origin + '/api/partial');
+  await assert.rejects(partial.text());
+  assert.equal(await (await fetch(board.origin + '/api/ready')).text(), 'ok');
+  assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]), [
+    '[desktop-board] 等待上游响应时超时', '[desktop-board] 接收上游响应时超时',
+  ]);
+});
+
+test('desktop cancels disconnected browser requests and clears completed deadlines', async t => {
+  let signal;
+  const connected = Promise.withResolvers();
+  const aborted = Promise.withResolvers();
+  const board = await openDesktopBoard('http://127.0.0.1:4780', () => undefined, async (url, options) => {
+    if (url.endsWith('/disconnect')) {
+      connected.resolve();
+      return new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => {
+          aborted.resolve(options.signal.reason.name);
+          reject(options.signal.reason);
+        }, { once: true });
+      });
+    }
+    signal = options.signal;
+    if (options.method === 'POST') {
+      assert.ok(options.body instanceof ReadableStream);
+      return new Response(await new Response(options.body).text());
+    }
+    return new Response('ok');
+  }, { requestTimeout: 120 });
+  t.after(board.close);
+  const client = new AbortController();
+  const disconnected = assert.rejects(fetch(board.origin + '/api/disconnect', { signal: client.signal }), { name: 'AbortError' });
+  await connected.promise;
+  client.abort();
+  await disconnected;
+  assert.equal(await aborted.promise, 'AbortError');
+  const sent = await fetch(board.origin + '/api/ready', {
+    method: 'POST', headers: { Origin: board.origin }, body: 'body',
+  });
+  assert.equal(await sent.text(), 'body');
+  await new Promise(resolve => setTimeout(resolve, 160));
+  assert.equal(signal.aborted, false);
 });

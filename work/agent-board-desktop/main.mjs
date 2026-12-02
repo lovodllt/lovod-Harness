@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell,
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDesktopBoard } from './desktopBoard.mjs';
+import { openDesktopBoard, requestDeadline } from './desktopBoard.mjs';
 import { desktopDictation } from './dictation.mjs';
 import { failureAcknowledgements } from './failureAcknowledgements.mjs';
 
@@ -71,9 +71,14 @@ function waitForOutput(child, expression, timeout) {
 }
 
 async function probe(origin, path) {
-  const response = await fetch(origin + path, { redirect: 'error', signal: AbortSignal.timeout(1800) });
-  if (!response.ok) throw new Error('看板暂时不可用。');
-  return response.json();
+  const deadline = requestDeadline(1800);
+  try {
+    const response = await fetch(origin + path, { redirect: 'error', signal: deadline.signal });
+    if (!response.ok) throw new Error('看板暂时不可用。');
+    return await response.json();
+  } finally {
+    deadline.clear();
+  }
 }
 
 function windowOptions(extra = {}) {
