@@ -194,7 +194,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
   const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);
   const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
-  const primaryAction = pending.current?.mode ?? (steerTurnId ? "steer" : mode);
+  const primaryAction = pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
   const pickedModel = model === controls?.model ? "" : model;
   const pendingModel = controls?.modelOnSend ? pickedModel : "";
   const canAttachImages = history.data?.canAttachImages ?? false;
@@ -206,7 +206,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const imagesUnavailable = outgoingImages.length > 0 && !canAttachImages;
   const filesUnavailable = outgoingFiles.length > 0 && !canAttachFiles;
   const submitLabel = readingFiles ? "读取附件中" : busy ? "发送中" : foundPending ? "已找到发送记录" : pending.current ? "重试发送"
-    : primaryAction === "steer" ? "引导本轮" : primaryAction === "queue" ? "排队发送" : "发送";
+    : primaryAction === "steer" ? "引导本轮" : "发送";
   const composerIssue = (error && !foundPending ? error : undefined)
     ?? (history.error ? "连接暂时中断，正在重连。" : undefined)
     ?? (textTooLong ? "指令和文本附件合计最多 8000 个字符。" : undefined)
@@ -214,9 +214,10 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
     ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined)
     ?? (!mode && !steerTurnId && canDraft ? history.data?.reason : undefined);
   const composerPlaceholder = mode || steerTurnId ? "给当前会话发消息…" : canDraft ? "先写草稿…" : history.data?.reason ?? "正在读取会话…";
-  const canSubmit = !history.error && !!primaryAction && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
-    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable
-    && (!pendingModel || !!controls?.canChangeModel || primaryAction === "steer");
+  const canSend = !history.error && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
+    && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable;
+  const canSubmit = canSend && !!primaryAction && (!pendingModel || !!controls?.canChangeModel || primaryAction === "steer");
+  const showSteer = !!steerTurnId && !!mode && !pending.current;
   const canDictate = !!mode && !!voiceInput?.enabled && voiceInput.available;
 
   useEffect(() => {
@@ -380,7 +381,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   }
 
   async function sendDraft(action: MessageAction) {
-    if (!canSubmit || sending.current) return;
+    if (sending.current || !(action === primaryAction ? canSubmit : action === "steer" && showSteer && canSend)) return;
     if (action === "steer" ? !steerTurnId && pending.current?.mode !== "steer" : !mode) return;
     const body = pending.current ?? {
       requestId: crypto.randomUUID(), text: outgoingText, mode: action, images: outgoingImages,
@@ -549,11 +550,11 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
                       </select>
                       <ChevronDown size={12} aria-hidden="true" />
                     </label>}
-                    {steerTurnId && mode && !pending.current && <button type="button" className="chat-queue-action"
-                      disabled={!canSubmit || (!!pendingModel && !controls?.canChangeModel)} onClick={() => void sendDraft("queue")}>排队</button>}
-                    <button type="submit" className={primaryAction === "queue" || primaryAction === "steer" ? "chat-send chat-send-label" : "chat-send chat-send-icon"}
+                    {showSteer && <button type="button" className="chat-steer-action"
+                      disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}
+                    <button type="submit" className="chat-send"
                       disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
-                      {primaryAction === "steer" || primaryAction === "queue" ? submitLabel : <ArrowUp size={17} aria-hidden="true" />}
+                      <ArrowUp size={17} aria-hidden="true" />
                     </button>
                   </div>
                 </div>

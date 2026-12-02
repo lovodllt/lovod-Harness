@@ -442,12 +442,10 @@ pre, code { font-family: var(--mono); }
 }
 .chat-composer textarea::placeholder { color: var(--text-2); }
 .chat-composer-actions { display: flex; align-items: center; gap: 8px; }
-.chat-send.chat-send-icon { display: grid; place-items: center; width: 31px; height: 31px; margin-left: auto; padding: 0; }
-.chat-send.chat-send-label { height: 31px; margin-left: auto; white-space: nowrap; }
-.chat-queue-action { margin-left: auto; padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
-.chat-queue-action:hover:not(:disabled) { background: var(--hover); }
-.chat-queue-action:disabled { opacity: .5; }
-.chat-queue-action + .chat-send.chat-send-label { margin-left: 0; }
+.chat-steer-action { margin-left: auto; padding: 4px 8px; border-radius: 6px; white-space: nowrap; }
+.chat-steer-action:hover:not(:disabled) { background: var(--hover); }
+.chat-steer-action:disabled { opacity: .5; }
+.chat-steer-action + .chat-send { margin-left: 0; }
 .chat-control { position: relative; display: inline-flex; align-items: center; min-width: 0; color: var(--text-2); }
 .chat-control select {
   appearance: none; max-width: min(170px, 25vw); height: 31px; padding: 3px 21px 3px 8px;
@@ -500,8 +498,8 @@ pre, code { font-family: var(--mono); }
 .clipboard-fallback { position: fixed; left: -9999px; }
 .chat-error { color: color-mix(in srgb, var(--failed) 64%, var(--text)); }
 .chat-send {
-  display: inline-flex; align-items: center; gap: 5px; flex: none; min-height: 31px; padding: 4px 9px; border-radius: 999px;
-  background: var(--text); color: var(--panel); border: 1px solid transparent; font-weight: 650;
+  display: grid; place-items: center; flex: none; width: 31px; height: 31px; margin-left: auto; padding: 0; border-radius: 999px;
+  background: var(--text); color: var(--panel); border: 1px solid transparent;
 }
 .chat-send:disabled { color: var(--text-2); background: var(--sunken); border-color: var(--line); cursor: default; }
 .chat-entry:focus-visible, .chat-window :is(button, a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
