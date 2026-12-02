@@ -111,7 +111,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     const welcomed = once(remote, 'message');
     remote.send(JSON.stringify({ type: 'hello', code, name: 'Legacy collector' }));
     const [welcomeRaw] = await welcomed;
-    const { id: registeredId } = JSON.parse(String(welcomeRaw));
+    const { id: registeredId, secret } = JSON.parse(String(welcomeRaw));
     const legacySteps = Array.from({ length: 100 }, (_, index) => ({
       id: String(index), at: Date.now(), title: '运行命令', state: 'done', kind: 'command', output: '输出'.repeat(70),
     }));
@@ -142,6 +142,35 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal(result.limitedByLength, true);
     assert.equal(result.steps[0].id, legacySteps[0].id);
     assert.ok(Buffer.byteLength(JSON.stringify(result.steps)) <= 16384);
+
+    const ended = once(remote, 'close');
+    remote.close();
+    await ended;
+    remote = new WebSocket(hub.replace('http:', 'ws:') + '/api/sync/agent');
+    await once(remote, 'open');
+    const resumed = once(remote, 'message');
+    remote.send(JSON.stringify({ type: 'hello', id: registeredId, secret }));
+    assert.equal(JSON.parse(String((await resumed)[0])).id, registeredId);
+    const reconnecting = await (await request(hub, '/api/v2/snapshot')).json();
+    const device = reconnecting.devices.find((entry: { id: string }) => entry.id === registeredId);
+    const cached = reconnecting.tasks.find((entry: { id: string }) => entry.id === remoteId);
+    assert.equal(device.online, false);
+    assert.equal(device.reconnecting, true);
+    assert.ok(device.lastSeen);
+    assert.equal(cached.deviceReconnecting, true);
+    assert.equal(cached.deviceOnline, false);
+    assert.equal((await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline')).status, 503);
+
+    remote.send(JSON.stringify({ type: 'snapshot', snapshot: { tasks: [task], tools: [], summarizer: { mode: 'rules' } } }));
+    let recovered;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const status = await (await request(hub, '/api/sync/devices')).json();
+      recovered = status.devices.find((entry: { id: string }) => entry.id === registeredId);
+      if (recovered?.online) break;
+      await delay(30);
+    }
+    assert.equal(recovered?.online, true);
+    assert.equal(recovered?.reconnecting, undefined);
   } finally {
     remote?.terminate();
     if (child.exitCode === null && child.signalCode === null) {

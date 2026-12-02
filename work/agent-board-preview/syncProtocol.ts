@@ -7,11 +7,15 @@ export const SYNC_MAX_BODY = 12 * 1024 * 1024;
 export const SYNC_MAX_FRAME = 18 * 1024 * 1024;
 export const SYNC_POLL_MS = 2400;
 export const SYNC_ONLINE_MS = 17_000;
+export const SYNC_RECONNECTING_MS = 30_000;
+export const SYNC_HEARTBEAT_MS = 12_000;
+export const SYNC_PAIRING_REJECTED = 'Invalid pairing code or device';
+export const SYNC_DEVICE_REMOVED = 'Device removed';
 export const TASK_STATUSES: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 const tools = new Set<ToolId>(['codex', 'claude', 'gemini', 'dsh']);
 const label = (value: unknown, length = 240) => typeof value === 'string' ? value.slice(0, length) : undefined;
 
-export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number; quotas?: ToolQuotas };
+export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas };
 export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string };
 export type BoardReply = { status: number; type: string; body: string };
 

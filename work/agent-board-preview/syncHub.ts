@@ -11,6 +11,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import {
   boardOrigin, compactSnapshot, limitedBytes, requestTask, taskRoute,
   SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
+  SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
   type BoardReply, type BoardRequest, type DeviceStatus,
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
@@ -48,6 +49,7 @@ type Remote = {
   socket: WebSocket;
   pending: Map<string, { resolve: (reply: BoardReply) => void; reject: (error: Error) => void }>;
   alive: boolean;
+  receivedSnapshot: boolean;
 };
 type Seen = { snapshot: Snapshot; at: number };
 
@@ -82,13 +84,19 @@ function matches(left: string, right: string) {
 
 function online(id: string) {
   const seen = observed.get(id);
-  return !!seen && Date.now() - seen.at < SYNC_ONLINE_MS && (id === 'local' || connections.get(id)?.socket.readyState === WebSocket.OPEN);
+  const link = connections.get(id);
+  return !!seen && Date.now() - seen.at < SYNC_ONLINE_MS
+    && (id === 'local' || (!!link?.receivedSnapshot && link.socket.readyState === WebSocket.OPEN));
 }
 
 function deviceList(): DeviceStatus[] {
-  return [{ id: 'local', name: hostName }, ...registered.values()].map(({ id, name }) => ({
-    id, name, local: id === 'local', online: online(id), lastSeen: observed.get(id)?.at,
-  }));
+  const now = Date.now();
+  return [{ id: 'local', name: hostName }, ...registered.values()].map(({ id, name }) => {
+    const lastSeen = observed.get(id)?.at;
+    const isOnline = online(id);
+    const reconnecting = !isOnline && lastSeen !== undefined && now - lastSeen < SYNC_RECONNECTING_MS;
+    return { id, name, local: id === 'local', online: isOnline, lastSeen, reconnecting: reconnecting || undefined };
+  });
 }
 
 function address(request: IncomingMessage) {
@@ -140,7 +148,7 @@ function aggregate() {
     }
     return snapshot.tasks.map(task => ({
       ...task, id: device.id + '|' + task.id, attachedTo: task.attachedTo ? device.id + '|' + task.attachedTo : undefined,
-      deviceId: device.id, deviceName: device.name, deviceOnline: device.online,
+      deviceId: device.id, deviceName: device.name, deviceOnline: device.online, deviceReconnecting: device.reconnecting,
     }));
   });
   tasks.sort((left, right) => Number(right.deviceOnline) - Number(left.deviceOnline)
@@ -319,7 +327,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       if (!next.delete(remove[1])) throw new SyncError(404, '找不到这台配对电脑。');
       persist(next);
       observed.delete(remove[1]);
-      connections.get(remove[1])?.socket.close(1008, 'Device removed');
+      connections.get(remove[1])?.socket.close(1008, SYNC_DEVICE_REMOVED);
       json(response, 200, { devices: deviceList() }); return;
     }
     if (await forwardTask(request, response, url, incoming, false)) return;
@@ -344,7 +352,7 @@ server.on('upgrade', (request, socket, head) => {
 
 websocket.on('connection', ws => {
   let device: Registered | undefined;
-  const link: Remote = { socket: ws, pending: new Map(), alive: true };
+  const link: Remote = { socket: ws, pending: new Map(), alive: true, receivedSnapshot: false };
   const expiry = setTimeout(() => ws.close(1008, 'Pairing required'), 3500);
   ws.on('pong', () => { link.alive = true; });
   ws.on('error', () => ws.terminate());
@@ -364,18 +372,21 @@ websocket.on('connection', ws => {
           persist(new Map(registered).set(device.id, device));
           pair = undefined;
         } else {
-          ws.close(1008, 'Invalid pairing code or device');
+          ws.close(1008, SYNC_PAIRING_REJECTED);
           return;
         }
         clearTimeout(expiry);
         connections.get(device.id)?.socket.close(4009, 'Device session replaced');
-        observed.delete(device.id);
         connections.set(device.id, link);
         ws.send(JSON.stringify({ type: 'welcome', id: device.id, secret: newSecret }));
         return;
       }
-      if (!registered.has(device.id) || connections.get(device.id) !== link) { ws.close(1008); return; }
-      if (message.type === 'snapshot') observed.set(device.id, { snapshot: compactSnapshot(message.snapshot), at: Date.now() });
+      if (!registered.has(device.id)) { ws.close(1008, SYNC_DEVICE_REMOVED); return; }
+      if (connections.get(device.id) !== link) { ws.close(4009, 'Device session replaced'); return; }
+      if (message.type === 'snapshot') {
+        observed.set(device.id, { snapshot: compactSnapshot(message.snapshot), at: Date.now() });
+        link.receivedSnapshot = true;
+      }
       if (message.type === 'reply' && typeof message.id === 'string') {
         const reply = message.reply as BoardReply | undefined;
         if (reply && Number.isInteger(reply.status) && reply.status >= 200 && reply.status <= 599
@@ -397,7 +408,7 @@ setInterval(() => {
     if (link.alive) { link.alive = false; link.socket.ping(); }
     else link.socket.terminate();
   }
-}, 12_000).unref();
+}, SYNC_HEARTBEAT_MS).unref();
 
 async function refreshLocal() {
   try {

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import {
   boardOrigin, canMigrateSyncUrl, compactSnapshot, DEFAULT_BOARD_ORIGIN, requestTask,
+  SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
   SYNC_MAX_FRAME, SYNC_POLL_MS, SYNC_SOCKET_PATH, SyncError, type BoardReply, type BoardRequest,
 } from './syncProtocol.ts';
 
@@ -41,7 +42,7 @@ const tailscale = process.env.BOARD_SYNC_TAILSCALE;
 let socket: WebSocket | undefined;
 let child: ChildProcess | undefined;
 let reconnect: ReturnType<typeof setTimeout> | undefined;
-let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+let reconnectAttempts = 0;
 let stopped = false;
 
 function save(registration: Registration) {
@@ -55,7 +56,6 @@ function save(registration: Registration) {
 function close(code: number) {
   stopped = true;
   clearTimeout(reconnect);
-  clearTimeout(snapshotTimer);
   socket?.terminate();
   child?.kill();
   process.exitCode = code;
@@ -94,34 +94,41 @@ function errorReply(error: unknown): BoardReply {
   return { status: failure.status, type: 'application/json', body: Buffer.from(JSON.stringify({ error: failure.message })).toString('base64') };
 }
 
-async function report(ws: WebSocket) {
-  if (ws.readyState !== WebSocket.OPEN) return;
-  try {
-    const response = await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
-    if (response.ok && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'snapshot', snapshot: compactSnapshot(await response.json()) }));
-    }
-  } catch { /* A stale snapshot marks an unavailable collector at the hub. */ }
-  if (ws.readyState === WebSocket.OPEN) snapshotTimer = setTimeout(() => void report(ws), SYNC_POLL_MS);
-}
-
 function connectHub() {
   if (stopped) return;
   const ws = new WebSocket(endpoint, {
-    maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false, handshakeTimeout: 10_000,
+    maxPayload: SYNC_MAX_FRAME, perMessageDeflate: false, handshakeTimeout: 12_000,
     ...(tailscale && url.protocol === 'https:' ? { createConnection: tailscaleTransport } : {}),
   });
   socket = ws;
-  let accepted = false;
+  let connectedAt: number | undefined;
   let errorCode: string | undefined;
+  let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let alive = true;
+  const welcomeDeadline = setTimeout(() => ws.terminate(), 18_000);
+
+  async function report() {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    try {
+      const response = await fetch(board + '/api/v2/snapshot', { signal: AbortSignal.timeout(3000) });
+      if (response.ok) {
+        const snapshot = compactSnapshot(await response.json());
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'snapshot', snapshot }));
+      }
+    } catch { /* The hub can use the last received snapshot while the collector recovers. */ }
+    if (ws.readyState === WebSocket.OPEN) snapshotTimer = setTimeout(() => void report(), SYNC_POLL_MS);
+  }
+
   ws.on('error', error => { errorCode = (error as NodeJS.ErrnoException).code; });
+  ws.on('pong', () => { alive = true; });
   ws.on('open', () => {
     ws.send(JSON.stringify({ type: 'hello', id: saved?.id, secret: saved?.secret, code: saved ? undefined : pairCode, name: label }));
   });
   ws.on('message', async raw => {
     try {
       const message = JSON.parse(raw.toString());
-      if (message.type === 'welcome' && !accepted) {
+      if (message.type === 'welcome' && connectedAt === undefined) {
         if (saved) {
           if (saved.id !== message.id) throw new Error('Hub returned a different device ID');
           if (saved.url !== url.origin) save({ ...saved, url: url.origin });
@@ -130,25 +137,42 @@ function connectHub() {
             || typeof message.secret !== 'string' || !/^[\da-f]{64}$/.test(message.secret)) throw new Error('Invalid pairing reply');
           save({ url: url.origin, id: message.id, secret: message.secret });
         }
-        accepted = true;
+        connectedAt = Date.now();
+        clearTimeout(welcomeDeadline);
+        heartbeat = setInterval(() => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          if (!alive) { ws.terminate(); return; }
+          alive = false;
+          ws.ping();
+        }, SYNC_HEARTBEAT_MS);
         console.log('已连接 lovod-lookout 同步看板', url.origin);
-        void report(ws);
+        void report();
         return;
       }
-      if (accepted && message.type === 'request' && typeof message.id === 'string' && message.request
+      if (connectedAt !== undefined && message.type === 'request' && typeof message.id === 'string' && message.request
         && typeof message.request.path === 'string') {
         const reply = await requestTask(board, message.request as BoardRequest).catch(errorReply);
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'reply', id: message.id, reply }));
       }
     } catch { ws.close(1008, 'Invalid hub response'); }
   });
-  ws.on('close', code => {
+  ws.on('close', (code, rawReason) => {
+    clearTimeout(welcomeDeadline);
     clearTimeout(snapshotTimer);
+    clearInterval(heartbeat);
     if (stopped) return;
-    if (code === 1008) { console.error('配对失效。请在看板生成新配对码后重新连接。'); close(1); return; }
+    const reason = rawReason.toString();
+    if (code === 1008 && (reason === SYNC_PAIRING_REJECTED || reason === SYNC_DEVICE_REMOVED)) {
+      console.error('配对失效。请在看板生成新配对码后重新连接。');
+      close(1);
+      return;
+    }
     if (code === 4009) { console.error('这台电脑的另一个连接已接手。'); close(0); return; }
-    if (!accepted) console.error('同步入口暂时不可达，正在重连。', errorCode ?? '');
-    reconnect = setTimeout(connectHub, 3500);
+    if (connectedAt !== undefined && Date.now() - connectedAt >= SYNC_RECONNECTING_MS) reconnectAttempts = 0;
+    const delay = Math.min(30_000, 3500 * 2 ** Math.min(reconnectAttempts++, 4));
+    const protocolError = code === 1008 && ['Pairing required', 'Invalid device message', 'Invalid hub response'].includes(reason);
+    console.error('同步连接中断，正在重连。', `WebSocket ${code}`, protocolError ? reason : errorCode ?? '', `${delay / 1000}s`);
+    reconnect = setTimeout(connectHub, delay);
   });
 }
 
