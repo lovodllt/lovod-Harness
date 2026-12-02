@@ -35,35 +35,34 @@ function hasBody(s: Step) {
 
 function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultOpen: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
-  const expandable = step.kind !== "user" && hasBody(step);
-  const inlineText = step.kind === "message" && step.text && step.text.length <= 220;
+  const expandable = step.kind !== "user" && step.kind !== "message" && hasBody(step);
+  const label = step.kind === "message" ? step.text || step.title : step.title;
   const dur = step.state === "running" ? duration(now - step.at) : duration(step.durationMs);
 
   return (
     <li className={`step k-${step.kind} s-${step.state}${open ? " open" : ""}`}>
       <div
-        className={`step-head${expandable && !inlineText ? " clickable" : ""}`}
-        onClick={() => expandable && !inlineText && setOpen(!open)}
+        className={`step-head${expandable ? " clickable" : ""}`}
+        onClick={expandable ? () => setOpen(!open) : undefined}
       >
         <span className="step-time">{clock(step.at)}</span>
         <span className={`step-icon ki-${step.kind}`} title={KIND_LABEL[step.kind]}><KindIcon kind={step.kind} size={13} /></span>
         <span className="step-main">
           <span className="step-title">
-            {step.title}
+            {label}
             {step.count && step.count > 1 ? <span className="step-count">×{step.count}</span> : null}
           </span>
           {step.detail && <span className={`step-detail${step.state === "failed" ? " c-failed" : ""}`}>{step.detail}</span>}
-          {inlineText && <span className="step-inline">{step.text}</span>}
         </span>
         <span className="step-right">
           {step.diff && <span className="diffstat"><b>+{step.diff.added}</b><i>−{step.diff.removed}</i></span>}
           {step.exitCode != null && step.exitCode !== 0 && <span className="exit-bad">exit {step.exitCode}</span>}
           {dur && <span className="step-dur">{dur}</span>}
           <StateIcon state={step.state} size={13} />
-          {expandable && !inlineText && <ChevronRight size={13} className="chev" />}
+          {expandable && <ChevronRight size={13} className="chev" />}
         </span>
       </div>
-      {open && expandable && !inlineText && (
+      {open && expandable && (
         <div className="step-body">
           {step.command && (
             <div className="code-block">
