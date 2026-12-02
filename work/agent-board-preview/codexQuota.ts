@@ -21,6 +21,20 @@ function officialEndpoint(value: unknown) {
   } catch { return false; }
 }
 
+function usesSubscriptionProvider(config: Record<string, unknown>) {
+  if (!officialEndpoint(config.chatgpt_base_url) || !officialEndpoint(config.openai_base_url)) return false;
+  const id = config.model_provider ?? 'openai';
+  if (typeof id !== 'string' || !id) return false;
+  const definition = record(config.model_providers)?.[id];
+  if (definition == null) return id === 'openai';
+  const provider = record(definition);
+  if (!provider || provider.requires_openai_auth !== true || !officialEndpoint(provider.base_url)) return false;
+  const ownCredentials = ['env_key', 'experimental_bearer_token', 'auth', 'gateway_oauth', 'aws', 'credential_file'];
+  const headerNames = [provider.http_headers, provider.env_http_headers].flatMap(value => Object.keys(record(value) ?? {}));
+  return ownCredentials.every(key => provider[key] == null)
+    && !headerNames.some(name => /^(?:authorization|(?:x-)?api-key)$/i.test(name));
+}
+
 export async function readCodexQuota(
   connect: () => Promise<Pick<CodexConnection, 'request' | 'close'>> = connectCodex,
 ): Promise<SubscriptionQuota | undefined> {
@@ -34,9 +48,7 @@ export async function readCodexQuota(
 
     const response = record(await connection.request('config/read', { includeLayers: false }));
     const config = record(response?.config);
-    if (!config || (config.model_provider != null && config.model_provider !== 'openai')
-      || !officialEndpoint(config.chatgpt_base_url) || !officialEndpoint(config.openai_base_url)
-      || record(config.model_providers)?.openai != null) return;
+    if (!config || !usesSubscriptionProvider(config)) return;
 
     const limits = record(await connection.request('account/rateLimits/read', null, 5000));
     const legacy = record(limits?.rateLimits);

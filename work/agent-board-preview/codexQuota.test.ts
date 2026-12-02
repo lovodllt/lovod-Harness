@@ -60,9 +60,25 @@ test('Codex quota hides API and unrecognized subscription accounts', async () =>
   }
 });
 
-test('Codex quota hides custom providers and non-official backend URLs', async () => {
+test('Codex quota uses ChatGPT defaults for a named first-party provider without a base URL', async () => {
+  const fake = fakeCodex({ ...chatgpt, workspaceRouting: { backendOrigin: 'https://chatgpt.com' } }, {
+    config: {
+      model_provider: 'custom', chatgpt_base_url: 'https://chatgpt.com/backend-api/',
+      model_providers: { custom: { name: 'OpenAI', requires_openai_auth: true, wire_api: 'responses', supports_websockets: false } },
+    },
+  }, { rateLimits: { limitId: 'codex', primary: { usedPercent: 20, windowDurationMins: 10_080 } } });
+  assert.deepEqual((await readCodexQuota(fake.connect))?.weekly, { remainingPct: 80 });
+});
+
+test('Codex quota hides non-official endpoints and provider-owned credentials', async () => {
+  const named = (overrides: Record<string, unknown>) => ({
+    model_provider: 'custom', model_providers: { custom: { requires_openai_auth: true, ...overrides } },
+  });
   for (const config of [null, { model_provider: 'custom' }, { openai_base_url: 'https://relay.example/v1' },
-    { chatgpt_base_url: 'https://chatgpt.com.relay.example/backend-api' }, { model_providers: { openai: {} } }]) {
+    { chatgpt_base_url: 'https://chatgpt.com.relay.example/backend-api' }, { model_providers: { openai: {} } },
+    named({ base_url: 'https://relay.example/v1' }), named({ requires_openai_auth: false }), named({ env_key: 'TOKEN' }),
+    named({ experimental_bearer_token: 'fixture' }), named({ gateway_oauth: {} }), named({ auth: {} }),
+    named({ http_headers: { 'X-API-Key': 'fixture' } }), named({ env_http_headers: { Authorization: 'TOKEN' } })]) {
     const fake = fakeCodex(chatgpt, { config }, undefined);
     assert.equal(await readCodexQuota(fake.connect), undefined);
     assert.deepEqual(fake.calls.map(call => call.method), ['account/read', 'config/read']);
