@@ -149,7 +149,10 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
     const parsed = await logs.read(session);
     const steps = timelineForStatus(resolveTaskStatus(session, parsed).status, parsed.steps);
     const result = limitTimeline(steps, maxBytes ?? DEFAULT_TIMELINE_BYTES);
-    send(200, { id, ...result, truncated: parsed.truncated || result.limitedByLength });
+    const fileChanges = parsed.depth === 'session-only' ? undefined : {
+      files: parsed.files ?? [], total: parsed.stats.filesChanged, turnStartedAt: parsed.turn?.startedAt,
+    };
+    send(200, { id, ...result, truncated: parsed.truncated || result.limitedByLength, fileChanges });
   } catch { send(500, { error: '时间线读取失败' }); }
 });
 void refresh();

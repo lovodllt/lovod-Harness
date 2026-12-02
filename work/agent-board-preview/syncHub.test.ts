@@ -23,6 +23,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const localQuota = { updatedAt: Date.now(), weekly: { remainingPct: 70 } };
   const remoteQuota = { updatedAt: Date.now(), fiveHour: { remainingPct: 25 } };
   const conversation = [{ role: 'user', text: 'Test message' }];
+  const fileChanges = { files: [{ path: 'C:\\repo\\src\\edited.ts', op: 'modify' }], total: 1, turnStartedAt: Date.now() };
   const board = createServer((request, response) => {
     if (request.url === '/') { response.end('lovod-lookout'); return; }
     response.setHeader('Content-Type', 'application/json');
@@ -119,7 +120,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
       const message = JSON.parse(String(raw));
       if (message.type !== 'request') return;
       remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: 200, type: 'application/json',
-        body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false })).toString('base64'),
+        body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false, fileChanges })).toString('base64'),
       } }));
     });
     remote.send(JSON.stringify({ type: 'snapshot', snapshot: {
@@ -141,6 +142,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     const result = await limited.json();
     assert.equal(result.limitedByLength, true);
     assert.equal(result.steps[0].id, legacySteps[0].id);
+    assert.deepEqual(result.fileChanges, fileChanges);
     assert.ok(Buffer.byteLength(JSON.stringify(result.steps)) <= 16384);
 
     const ended = once(remote, 'close');

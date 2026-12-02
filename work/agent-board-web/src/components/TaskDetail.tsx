@@ -81,11 +81,11 @@ function PlanCard({ task }: { task: Task }) {
   );
 }
 
-function StatsCard({ task }: { task: Task }) {
+function StatsCard({ task, fileCount }: { task: Task; fileCount: number }) {
   const s = task.stats;
   const items = [
     { icon: Terminal, label: "命令", value: s.commands, sub: s.commandsFailed ? `${s.commandsFailed} 失败` : undefined, bad: s.commandsFailed > 0 },
-    { icon: FileDiff, label: "文件", value: s.filesChanged },
+    { icon: FileDiff, label: "文件", value: fileCount },
     { icon: Puzzle, label: "工具", value: s.toolCalls },
     { icon: Globe, label: "检索", value: s.searches },
     { icon: Bot, label: "子 Agent", value: s.subagents },
@@ -122,19 +122,24 @@ function StatsCard({ task }: { task: Task }) {
 
 const OP_LABEL = { add: "新增", modify: "修改", delete: "删除", unknown: "改动" } as const;
 
-function FilesCard({ task }: { task: Task }) {
-  if (!task.files?.length) return null;
+function FilesCard({ files, total }: { files: Task["files"]; total: number }) {
+  if (!files?.length) return null;
   return (
     <div className="card">
-      <div className="card-label">本轮改过的文件 <span className="muted">{task.files.length}</span></div>
+      <div className="card-label">本轮改过的文件 <span className="muted">{files.length < total ? `${files.length}/${total}` : total}</span></div>
       <ul className="files">
-        {task.files.map((f) => (
-          <li key={f.path} title={f.path}>
-            <span className={`op op-${f.op}`}>{OP_LABEL[f.op]}</span>
-            <span className="fname">{basename(f.path)}</span>
-            <span className="fdir">{dirname(f.path)}</span>
-          </li>
-        ))}
+        {files.map((file) => {
+          const directory = dirname(file.path);
+          return (
+            <li key={file.path} title={file.path}>
+              <span className={`op op-${file.op}`}>{OP_LABEL[file.op]}</span>
+              <div className="file-location">
+                <span className="fname">{basename(file.path)}</span>
+                {directory && <span className="fdir">{directory}</span>}
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -145,6 +150,11 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
   voiceInput?: DictationStatus;
   parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void;
 }) {
+  const selectedTimeline = timeline.data?.id === task.id ? timeline.data : undefined;
+  const details = selectedTimeline?.fileChanges;
+  const currentFiles = details && (task.turn?.startedAt === undefined || details.turnStartedAt === task.turn.startedAt) ? details : undefined;
+  const files = task.files ?? currentFiles?.files;
+  const fileCount = task.files ? task.stats.filesChanged : currentFiles?.total ?? task.stats.filesChanged;
   return (
     <article className="detail">
       <header className="detail-head">
@@ -185,8 +195,8 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
             </ul>
           </details>}
           <PlanCard task={task} />
-          <StatsCard task={task} />
-          <FilesCard task={task} />
+          <StatsCard task={task} fileCount={fileCount} />
+          <FilesCard files={files} total={fileCount} />
           {task.depth === "session-only" && (
             <div className="card hint">
               <Info size={13} /> 这个工具目前只能读到会话级状态，暂时拿不到命令、文件等执行细节。

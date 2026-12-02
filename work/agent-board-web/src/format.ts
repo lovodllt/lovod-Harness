@@ -71,11 +71,11 @@ export function compactNumber(n: number | undefined): string {
 }
 
 export function basename(p: string): string {
-  const parts = p.split("/").filter(Boolean);
+  const parts = p.split(/[/\\]/).filter(Boolean);
   return parts[parts.length - 1] ?? p;
 }
 
 export function dirname(p: string): string {
-  const i = p.lastIndexOf("/");
+  const i = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
   return i > 0 ? p.slice(0, i) : "";
 }

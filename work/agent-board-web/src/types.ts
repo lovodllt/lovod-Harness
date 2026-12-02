@@ -89,7 +89,10 @@ export type Snapshot = {
 };
 export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas };
 
-export type Timeline = { id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean };
+export type Timeline = {
+  id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean;
+  fileChanges?: { files: NonNullable<Task["files"]>; total: number; turnStartedAt?: number };
+};
 
 export type MessageMode = "queue" | "resume";
 export type MessageAction = MessageMode | "steer";

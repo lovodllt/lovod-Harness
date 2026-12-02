@@ -95,10 +95,10 @@ export function useSnapshot(): Live<Snapshot> {
 }
 
 export function useTimeline(id: string | null, maxBytes: number): Live<Timeline> {
-  return usePoll(id ? `${id}:${maxBytes}` : null, (signal) =>
+  return usePoll(id ? `${id}:${maxBytes}` : null, async (signal) =>
     DEMO || id!.includes(":demo-")
-      ? Promise.resolve(demoTimeline(id!))
-      : getJson<Timeline>(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?maxBytes=${maxBytes}`, signal));
+      ? demoTimeline(id!)
+      : { ...await getJson<Timeline>(`/api/v2/tasks/${encodeURIComponent(id!)}/timeline?maxBytes=${maxBytes}`, signal), id: id! });
 }
 
 const messagesUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}/messages`;
