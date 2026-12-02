@@ -103,10 +103,13 @@ export function compactSnapshot(raw: unknown): Snapshot {
     id: task.id, sessionId: label(task.sessionId, 435), attachedTo: label(task.attachedTo, 435), tool: task.tool, title: task.title.slice(0, 240), surface: label(task.surface, 60) ?? '',
     project: label(task.project, 120), status: task.status, statusSince: task.statusSince, updatedAt: task.updatedAt,
     headline: label(task.headline) ?? '', headlineSource: task.headlineSource === 'llm' ? 'llm' : 'rules', depth: task.depth, turn: task.turn,
+    turnOutcome: task.turnOutcome === 'done' || task.turnOutcome === 'failed' || task.turnOutcome === 'aborted' ? task.turnOutcome : undefined,
     stage: task.stage && {
       source: task.stage.source === 'llm' ? 'llm' : 'rules', task: label(task.stage.task), progress: label(task.stage.progress, 420), at: task.stage.at,
     },
-    stats: Object.assign(newStats(), task.stats), tokens: compactTokens(task.tokens), waiting: task.waiting && { reason: task.waiting.reason },
+    stats: Object.assign(newStats(), task.stats), tokens: compactTokens(task.tokens),
+    waiting: task.waiting && { reason: task.waiting.reason },
+    questionKey: label(task.questionKey, 180),
   }));
   return {
     generatedAt: Date.now(), summarizer: source.summarizer?.mode === 'llm' ? { mode: 'llm' } : { mode: 'rules' },

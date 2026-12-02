@@ -52,6 +52,7 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
       ?? parsed?.current?.title;
     waiting = { reason: parsed?.waiting?.reason ?? waitingReason, text: sample };
   }
+  const pendingQuestion = parsed?.asyncQuestions?.at(-1);
   const current = status === 'working' ? parsed?.current : undefined;
   const title = display(session.name, 220) ?? '未命名会话';
   const projectless = session.source === 'codex' && session.cwd
@@ -61,6 +62,7 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
     surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
     project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: sessionUpdatedAt(session), status,
     statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: parsed?.turn,
+    turnOutcome: parsed?.outcome, questionKey: status !== 'finished' && status !== 'failed' ? pendingQuestion?.id : undefined,
     stats: parsed?.stats ?? newStats(), files: parsed?.files, tokens: parsed?.tokens,
     depth: parsed?.depth ?? 'session-only', headline: rulesHeadline(status, parsed, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
   };

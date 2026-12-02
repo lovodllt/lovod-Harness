@@ -38,6 +38,8 @@ export type Activity = {
 export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 'turn' | 'stats' | 'files' | 'tokens' | 'depth'> & {
   id: string; sessionId?: string; attachedTo?: string; tool: ToolId; surface: string; title: string; project?: string; cwd?: string; status: TaskStatus;
   statusSince?: number; statusBasis?: string; waiting?: Waiting; headline: string; headlineSource: 'llm' | 'rules'; stage?: TaskStage; updatedAt: number;
+  turnOutcome?: Activity['outcome'];
+  questionKey?: string;
 };
 export type Snapshot = {
   generatedAt: number; summarizer: {
