@@ -18,6 +18,7 @@ const quotaWindows = [
   { key: "fiveHour", label: "5 小时额度剩余" },
 ] as const;
 const quotaPercent = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+const quotaReadTime = new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 function quotaWindowsOf(quota?: SubscriptionQuota) {
   return quotaWindows.flatMap(({ key, label }) => {
@@ -61,13 +62,17 @@ export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessi
       {tools.map((t) => {
         const name = TOOL_META[t.id]?.name ?? t.name;
         const attention = (t.counts["needs-you"] ?? 0) + t.unreadFailureCount;
-        const windows = quotaWindowsOf(quotas?.[t.id]);
+        const quota = quotas?.[t.id];
+        const windows = quotaWindowsOf(quota);
         const quotaSummary = windows.map(({ label, remaining }) => `${label} ${quotaPercent.format(remaining)}%`).join(" · ");
+        const quotaTitle = quotaSummary && quota && Date.now() - quota.updatedAt > 20 * 60_000
+          ? `${quotaSummary} · 上次读取 ${quotaReadTime.format(quota.updatedAt)}`
+          : quotaSummary;
         return (
           <button key={t.id} className={`tool-item${selected === t.id ? " active" : ""}`} aria-label={name}
-            aria-description={quotaSummary || undefined} onClick={() => onSelect(t.id)}>
+            aria-description={quotaTitle || undefined} onClick={() => onSelect(t.id)}>
             {quotaSummary ? (
-              <span className="tool-quota-mark" title={quotaSummary}>
+              <span className="tool-quota-mark" title={quotaTitle}>
                 <ToolMark tool={t.id} />
                 <svg viewBox="0 0 28 28" className="tool-quota-rings" aria-hidden="true" focusable="false">
                   <circle cx="14" cy="14" r="12.75" className="tool-quota-track" />
