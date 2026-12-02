@@ -10,6 +10,7 @@ import type { Task } from './types.ts';
 
 const run = promisify(execFile);
 const conversationPattern = /^antigravity-cli:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/;
+const RESTORE_TIMEOUT_MS = 45_000;
 const agyHome = () => join(homedir(), '.gemini', 'antigravity-cli');
 type Target = Pick<Task, 'id' | 'tool' | 'surface' | 'cwd'>;
 type Result = { state: 'processing' | 'completed' | 'interrupted' | 'rejected' | 'unconfirmed'; detail?: string };
@@ -76,6 +77,7 @@ export async function antigravityWorkspace(task: Target, id: string) {
 }
 
 function explain(text: string, fallback: string) {
+  if (/TLS handshake timeout|i\/o timeout|dial tcp.*timeout|network is unreachable/i.test(text)) return 'Antigravity CLI 连接 Google 服务超时。';
   if (/quota|rate.limit|resource.exhausted|too many requests|credits exhausted/i.test(text)) return 'Antigravity CLI 报告额度或速率限制。';
   if (/authentication required|unauthenticated|please (?:sign|log) in/i.test(text)) return '请先在本机登录 Antigravity CLI。';
   if (/permission|approval|requires input/i.test(text)) return '这轮需要在原客户端处理权限或输入。';
@@ -98,7 +100,7 @@ export function startAntigravityMessage(id: string, cwd: string, text: string, e
     terminal = { state: 'rejected', detail: explain(diagnostic, 'Antigravity CLI 未能在限时内恢复原会话。') };
     accept(terminal);
     child.kill();
-  }, 8500);
+  }, RESTORE_TIMEOUT_MS);
   child.stderr.on('data', raw => { if (diagnostic.length < 2500) diagnostic += String(raw).slice(0, 2500); });
   child.stdin.on('error', () => {
     terminal = { state: sent ? 'unconfirmed' : 'rejected', detail: 'Antigravity CLI 未收到完整消息。' };

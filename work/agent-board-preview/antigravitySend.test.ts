@@ -49,3 +49,19 @@ process.stdin.on('data', chunk => fs.writeFileSync('received.json', chunk));`, {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Antigravity reports a TLS error during native conversation startup', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-tls-'));
+  const child = join(dir, 'fake-agy');
+  await writeFile(child, `#!${process.execPath}
+console.error('net/http: TLS handshake timeout');
+process.exitCode = 1;`, { mode: 0o700 });
+  try {
+    const execution = startAntigravityMessage(randomUUID(), dir, '未发送的正文', child);
+    const result = { state: 'rejected', detail: 'Antigravity CLI 连接 Google 服务超时。' };
+    assert.deepEqual(await execution.started, result);
+    assert.deepEqual(await execution.done, result);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

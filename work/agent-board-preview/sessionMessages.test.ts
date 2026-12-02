@@ -230,6 +230,39 @@ test('Antigravity queue survives reopening and sends in order only after the act
   }
 });
 
+test('Antigravity returns a queue receipt before its native handshake', { timeout: 3000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-handshake-'));
+  const task = { id: 'antigravity-cli:' + randomUUID(), tool: 'gemini', surface: 'Antigravity CLI', status: 'idle' } as const;
+  const launch = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<{ state: 'processing' }>();
+  const done = Promise.withResolvers<{ state: 'completed' }>();
+  let attempts = 0;
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), undefined, undefined, {
+    available: async () => true,
+    workspace: async () => dir,
+    start() {
+      attempts++;
+      launch.resolve();
+      return { started: started.promise, done: done.promise };
+    },
+  });
+  try {
+    const receipt = await messages.submit(task, { requestId: randomUUID(), mode: 'resume', text: '等原会话恢复' });
+    assert.equal(receipt.state, 'queued');
+    await launch.promise;
+    assert.equal((await messages.list(task)).messages[0].state, 'sending');
+    await messages.dispatchReady([task]);
+    assert.equal(attempts, 1);
+    started.resolve({ state: 'processing' });
+    done.resolve({ state: 'completed' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal((await messages.list(task)).messages[0].state, 'completed');
+  } finally {
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('Antigravity links processing receipts to wrapped transcript entries without losing distinct messages', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'board-agy-receipts-'));
   const path = join(dir, 'messages.sqlite');

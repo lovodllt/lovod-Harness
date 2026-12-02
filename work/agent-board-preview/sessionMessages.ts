@@ -128,7 +128,7 @@ export function createSessionMessages(
   let cli: { expires: number; check: Promise<boolean> } | undefined;
   let agyCli: { expires: number; check: Promise<boolean> } | undefined;
   const sending = new Set<string>();
-  const agyRunning = new Set<string>();
+  const agyRunning = new Map<string, string>();
 
   function database() {
     if (store) return store;
@@ -201,7 +201,7 @@ export function createSessionMessages(
       const queued = next.get(task.id) as { id: string; dispatch_text: string } | undefined;
       if (!queued) return;
       const id = antigravityConversation(task)!;
-      agyRunning.add(task.id);
+      agyRunning.set(task.id, queued.id);
       let launched = false;
       try {
         const cap = await capability(task);
@@ -224,7 +224,8 @@ export function createSessionMessages(
   }
 
   function view(row: Stored) {
-    const state = row.state === 'dispatching' ? sending.has(row.id) ? 'sending' : 'unconfirmed' : row.state;
+    const active = sending.has(row.id) || agyRunning.get(row.task_id) === row.id;
+    const state = row.state === 'dispatching' ? active ? 'sending' : 'unconfirmed' : row.state;
     const meta = row.preview_meta ? JSON.parse(row.preview_meta) as { files: { name: string }[]; imageCount: number } : undefined;
     return {
       id: row.id, text: row.preview, at: row.created_at, state, detail: row.detail ?? undefined, queueId: row.queue_id ?? undefined,
@@ -358,7 +359,7 @@ export function createSessionMessages(
       if (agyId) {
         db.prepare("UPDATE messages SET state = 'queued', dispatch_text = ? WHERE id = ? AND state = 'dispatching'")
           .run(deliveryText, body.id);
-        await dispatchReady([task]);
+        void dispatchReady([task]).catch(() => console.error('Could not process the Antigravity message queue'));
         return view(find.get(body.id) as Stored);
       }
       const result = await send(thread!, deliveryText, sendMode, body.id, body.images, {
