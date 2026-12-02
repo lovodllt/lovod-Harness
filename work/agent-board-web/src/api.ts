@@ -58,10 +58,12 @@ async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
 
 export type Live<T> = { data?: T; error?: string; loading: boolean; at?: number };
 
-function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>): Live<T> {
+function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T>, interval = POLL_MS): Live<T> {
   const [state, setState] = useState<Live<T>>({ loading: true });
   const loadRef = useRef(load);
   loadRef.current = load;
+  const intervalRef = useRef(interval);
+  intervalRef.current = interval;
 
   useEffect(() => {
     if (key == null) { setState({ loading: false }); return; }
@@ -79,7 +81,7 @@ function usePoll<T>(key: string | null, load: (signal: AbortSignal) => Promise<T
           setState((s) => ({ ...s, loading: false, error: e instanceof Error ? e.message : String(e) }));
         }
       }
-      if (!stop) timer = window.setTimeout(tick, document.hidden ? POLL_MS * 4 : POLL_MS);
+      if (!stop) timer = window.setTimeout(tick, document.hidden ? POLL_MS * 4 : intervalRef.current);
     };
     tick();
     return () => { stop = true; ctrl?.abort(); window.clearTimeout(timer); };
@@ -101,7 +103,7 @@ export function useTimeline(id: string | null, maxBytes: number): Live<Timeline>
 
 const messagesUrl = (id: string) => `/api/v2/tasks/${encodeURIComponent(id)}/messages`;
 
-export function useSessionMessages(id: string | null, limit: number) {
+export function useSessionMessages(id: string | null, limit: number, active: boolean) {
   return usePoll<SessionMessages>(id ? `${id}:${limit}` : null, async (signal) => {
     if (DEMO || id!.includes(":demo-")) {
       const conversation = demoTimeline(id!).steps.flatMap(step => {
@@ -112,7 +114,7 @@ export function useSessionMessages(id: string | null, limit: number) {
       return { messages: [], conversation, reason: "演示会话仅支持查看。" };
     }
     return getJson<SessionMessages>(messagesUrl(id!) + "?" + new URLSearchParams({ limit: String(limit) }), withTimeout(11_000, signal));
-  });
+  }, active ? 1500 : POLL_MS);
 }
 
 export function readEarlierMessages(id: string, before: string, limit: number, signal: AbortSignal) {

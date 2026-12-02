@@ -155,7 +155,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const antigravityCli = task.tool === "gemini" && task.surface === "Antigravity CLI";
   const canConnect = connected && (antigravityCli || (task.tool === "codex" && ["CLI", "桌面端"].includes(task.surface)));
   const pageLimit = messageLimit === "all" ? CONVERSATION_PAGE_USERS : Math.min(CONVERSATION_PAGE_USERS, messageLimit);
-  const history = useSessionMessages(open ? task.id : null, pageLimit);
+  const history = useSessionMessages(open ? task.id : null, pageLimit, task.status === "working" || task.status === "needs-you");
   const messages = history.data?.messages ?? [];
   const latestConversation = history.data?.conversation;
   const conversation = archive ? mergeConversation(archive.rows, latestConversation ?? []) : latestConversation ?? [];

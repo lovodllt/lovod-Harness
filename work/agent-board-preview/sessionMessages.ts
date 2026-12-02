@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -8,7 +8,7 @@ import { antigravityAvailable, antigravityConversation, antigravityWorkspace, st
 import { asyncReplyText, readAsyncReplies } from './asyncQuestions.ts';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from './attachmentPolicy.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
-import { queuedMessageDigest, sendNativeCodexMessage, type NativeQueuedMessage } from './codexControls.ts';
+import { queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type NativeQueuedMessage } from './codexControls.ts';
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
 import { fileIntent, readSessionFile, withSessionFiles, type SessionFile } from './sessionFiles.ts';
@@ -24,12 +24,12 @@ const maxMessageLength = 8000;
 const receiptLimit = 10;
 
 export type MessageMode = 'queue' | 'resume';
-export type MessageAction = MessageMode | 'steer';
+export type MessageAction = MessageMode | 'steer' | 'answer';
 export type MessageOutcome = 'completed' | 'interrupted';
 export type MessageTurn = { turnId: string; outcome: MessageOutcome };
 export type MessageEvents = { inputs: MessageEvidence[]; turns: MessageTurn[] };
 type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status' | 'cwd'>;
-type SendResult = { state: 'queued' | 'steered' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string };
+type SendResult = { state: 'queued' | 'steered' | 'processing' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string; turnId?: string };
 type SendOptions = { model?: string; mayResume: boolean; expectedTurnId?: string };
 type Stored = {
   id: string; task_id: string; digest: string; preview: string; mode: string;
@@ -42,21 +42,23 @@ export class SessionMessageError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-function readMessage(raw: unknown) {
+function readMessage(raw: unknown, directAnswer: boolean) {
   const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; files?: unknown; model?: unknown; expectedTurnId?: unknown } | null;
   const input = typeof body?.text === 'string' ? body.text.replace(/\r\n?/g, '\n').trim() : '';
   const id = body?.requestId;
   const mode = body?.mode;
-  if (typeof id !== 'string' || !requestIdPattern.test(id) || (mode !== 'queue' && mode !== 'resume' && mode !== 'steer')) {
+  if (typeof id !== 'string' || !requestIdPattern.test(id)
+    || (directAnswer ? mode !== 'answer' : mode !== 'queue' && mode !== 'resume' && mode !== 'steer')) {
     throw new SessionMessageError('发送请求格式不正确。', 400);
   }
+  const targetsTurn = mode === 'steer' || mode === 'answer';
   const model = typeof body?.model === 'string' && /^[\w./:-]{1,120}$/.test(body.model) ? body.model : undefined;
   if (body?.model !== undefined && !model) {
     throw new SessionMessageError('模型设置不正确。', 400);
   }
   const expectedTurnId = typeof body?.expectedTurnId === 'string' && /^[\w.:-]{1,128}$/.test(body.expectedTurnId) ? body.expectedTurnId : undefined;
-  if (mode === 'steer' ? !expectedTurnId || model !== undefined : body?.expectedTurnId !== undefined) {
-    throw new SessionMessageError('引导请求需要指定当前回合。', 400);
+  if (targetsTurn ? !expectedTurnId || model !== undefined : body?.expectedTurnId !== undefined) {
+    throw new SessionMessageError('请求需要指定当前回合。', 400);
   }
   const images: string[] = [];
   let bytes = 0;
@@ -89,16 +91,47 @@ function readMessage(raw: unknown) {
   }
   const text = input || (files.length ? '请查看附上的文件。' : '请查看附上的图片。');
   // Keep the saved intent compatible with retries from existing clients.
-  const intent = mode === 'steer' ? JSON.stringify([mode, expectedTurnId]) : model ? JSON.stringify([mode, null, model]) : mode;
-  return { id: id.toLowerCase(), text, mode, images, files, model, expectedTurnId, intent, digest: messageDigest(fileIntent(text, files), images) };
+  const intent = targetsTurn ? JSON.stringify([mode, expectedTurnId]) : model ? JSON.stringify([mode, null, model]) : mode;
+  return { id: id.toLowerCase(), text, mode: mode as MessageAction, images, files, model, expectedTurnId, intent,
+    digest: messageDigest(fileIntent(text, files), images) };
+}
+
+let queueCli: { expires: number; result: Promise<string | undefined> } | undefined;
+function codexQueueCli() {
+  if (queueCli && queueCli.expires > Date.now()) return queueCli.result;
+  const supportsQueue = async (executable: string) => {
+    try {
+      const { stdout } = await run(executable, ['queue', '--help'], { timeout: 1500, maxBuffer: 32 * 1024 });
+      return ['--thread', '--message', '--resume'].every(flag => stdout.includes(flag));
+    } catch { return false; }
+  };
+  const result = (async () => {
+    if (!usesLocalCodexHome()) return;
+    if (await supportsQueue('codex')) return 'codex';
+    if (process.platform !== 'win32') return;
+    try {
+      const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1).InstallLocation'],
+      { timeout: 2500, maxBuffer: 8192, windowsHide: true });
+      if (!stdout.trim()) return;
+      const executable = join(stdout.trim(), 'app', 'resources', 'codex.exe');
+      if (await supportsQueue(executable)) return executable;
+    } catch { /* No supported Windows Codex CLI. */ }
+  })();
+  queueCli = { expires: Date.now() + 30_000, result };
+  return result;
 }
 
 async function sendToCodex(thread: string, text: string, mode: MessageAction, requestId: string, images: string[], options: SendOptions): Promise<SendResult> {
-  if (mode === 'steer' || images.length || options.model) return sendNativeCodexMessage(thread, { text, mode, requestId, images, ...options });
+  if (mode === 'steer' || mode === 'answer' || images.length || options.model || await localCodexAvailable()) {
+    return sendNativeCodexMessage(thread, { text, mode, requestId, images, ...options });
+  }
+  const executable = await codexQueueCli();
+  if (!executable) return { state: 'rejected', detail: '本机没有支持消息队列的 Codex CLI。' };
   const args = ['queue', '--thread', thread, '--message=' + text];
   if (mode === 'resume') args.push('--resume');
   try {
-    const { stdout, stderr } = await run('codex', args, { timeout: 8000, maxBuffer: 64 * 1024 });
+    const { stdout, stderr } = await run(executable, args, { timeout: 8000, maxBuffer: 64 * 1024, windowsHide: true });
     const ack = ackPattern.exec(stdout);
     if (!ack || ack[2].toLowerCase() !== thread) {
       return { state: 'unconfirmed', detail: 'Codex 未返回可识别的入队回执。' };
@@ -115,20 +148,16 @@ async function sendToCodex(thread: string, text: string, mode: MessageAction, re
 export function createSessionMessages(
   path = process.env.BOARD_INTERVENTION_DB || fileURLToPath(new URL('../../logs/session-messages.sqlite', import.meta.url)),
   send = sendToCodex,
-  canQueue = async () => {
-    if (!usesLocalCodexHome()) return false;
-    try {
-      const { stdout } = await run('codex', ['queue', '--help'], { timeout: 1500, maxBuffer: 32 * 1024 });
-      return stdout.includes('--thread') && stdout.includes('--message') && stdout.includes('--resume');
-    } catch { return false; }
-  },
+  canQueue = async () => await localCodexAvailable() || Boolean(await codexQueueCli()),
   agy = { available: antigravityAvailable, workspace: antigravityWorkspace, start: startAntigravityMessage },
+  wakeCodexQueue = startCodexQueue,
 ) {
   let store: DatabaseSync | undefined;
   let cli: { expires: number; check: Promise<boolean> } | undefined;
   let agyCli: { expires: number; check: Promise<boolean> } | undefined;
   const sending = new Set<string>();
   const agyRunning = new Map<string, string>();
+  const codexWaking = new Set<string>();
 
   function database() {
     if (store) return store;
@@ -189,8 +218,31 @@ export function createSessionMessages(
   }
 
   async function dispatchReady(tasks: MessageTarget[]) {
+    if (!store && !existsSync(path)) return;
+    await Promise.all([dispatchAntigravityReady(tasks), dispatchCodexReady(tasks)]);
+  }
+
+  async function dispatchCodexReady(tasks: MessageTarget[]) {
+    const ready = tasks.filter(task => task.tool === 'codex' && task.status !== 'working' && task.status !== 'needs-you');
+    if (!ready.length) return;
+    const db = database();
+    const pending = db.prepare("SELECT queue_id FROM messages WHERE task_id = ? AND state = 'queued' AND queue_id IS NOT NULL");
+    const started = db.prepare("UPDATE messages SET state = 'processing', turn_id = ?, detail = NULL WHERE task_id = ? AND queue_id = ? AND state = 'queued'");
+    await Promise.all(ready.map(async task => {
+      if (codexWaking.has(task.id)) return;
+      const owned = new Set((pending.all(task.id) as { queue_id: string }[]).map(row => row.queue_id));
+      if (!owned.size) return;
+      codexWaking.add(task.id);
+      try {
+        const result = await wakeCodexQueue(task, owned);
+        if (result) started.run(result.turnId, task.id, result.queueId);
+      } finally { codexWaking.delete(task.id); }
+    }));
+  }
+
+  async function dispatchAntigravityReady(tasks: MessageTarget[]) {
     const ready = tasks.filter(task => antigravityConversation(task) && task.status !== 'unknown' && !agyBusy(task));
-    if (!ready.length || (!store && !existsSync(path))) return;
+    if (!ready.length) return;
     const db = database();
     const next = db.prepare("SELECT id, dispatch_text FROM messages WHERE task_id = ? AND state = 'queued' AND dispatch_text IS NOT NULL ORDER BY created_at, rowid LIMIT 1");
     const claim = db.prepare("UPDATE messages SET state = 'dispatching', dispatch_text = NULL WHERE id = ? AND state = 'queued' AND dispatch_text IS NOT NULL");
@@ -281,9 +333,14 @@ export function createSessionMessages(
         WHERE id = ? AND state IN ('queued', 'steered', 'unconfirmed', 'dispatching', 'processing', 'completed', 'interrupted') AND turn_id IS NULL
           AND NOT EXISTS (SELECT 1 FROM messages WHERE task_id = ? AND COALESCE(delivery_digest, digest) = ? AND turn_id = ?)
       `);
-      const noteEnd = database().prepare('UPDATE messages SET state = ?, detail = NULL WHERE id = ? AND turn_id = ? AND state = \'processing\'');
+      const noteSteer = database().prepare("UPDATE messages SET turn_id = ? WHERE id = ? AND turn_id IS NULL AND state = 'steered'");
+      const noteEnd = database().prepare("UPDATE messages SET state = ?, detail = NULL WHERE id = ? AND turn_id = ? AND state IN ('processing', 'steered')");
       for (const row of recent.reverse()) {
         if (sending.has(row.id) || !activeStates.includes(row.state)) continue;
+        if (!row.turn_id && row.state === 'steered') {
+          const turnId = /^\["steer","([\w.:-]{1,128})"\]$/.exec(row.mode)?.[1];
+          if (turnId && noteSteer.run(turnId, row.id).changes) row.turn_id = turnId;
+        }
         if (!row.turn_id) {
           const digest = row.delivery_digest ?? row.digest;
           const direct = evidence.inputs.find(item => item.clientId === row.id || item.clientId === row.queue_client_id);
@@ -306,12 +363,12 @@ export function createSessionMessages(
     return { ...cap, canAttachImages, canAttachFiles, messages: recent.map(row => includeConversationMessage(row, evidence)) };
   }
 
-  async function submit(task: MessageTarget, raw: unknown) {
-    const body = readMessage(raw);
+  async function submit(task: MessageTarget, raw: unknown, directAnswer = false) {
+    const body = readMessage(raw, directAnswer);
     const agyId = antigravityConversation(task);
     const thread = task.tool === 'codex' ? taskIdPattern.exec(task.id)?.[1] : undefined;
     if (!thread && !agyId) throw new SessionMessageError('当前会话仅支持查看。', 409);
-    if (agyId && (body.mode === 'steer' || body.model || body.images.length)) {
+    if (agyId && (body.mode === 'steer' || body.mode === 'answer' || body.model || body.images.length)) {
       throw new SessionMessageError('Antigravity CLI 可继续会话或排队发送，当前无法引导正在运行的回合。', 400);
     }
     const db = database();
@@ -326,9 +383,9 @@ export function createSessionMessages(
     };
     const previous = existing();
     if (previous) return previous;
-    const cap = await capability(task);
-    const sendMode = body.mode === 'steer' ? 'steer' : cap.mode;
-    if (!sendMode) throw new SessionMessageError(cap.reason, 409);
+    const cap = body.mode === 'steer' || body.mode === 'answer' ? { mode: body.mode } : await capability(task);
+    const sendMode = cap.mode;
+    if (!sendMode) throw new SessionMessageError(('reason' in cap && cap.reason) || '当前会话暂时无法发送。', 409);
     const replies = readAsyncReplies(body.text);
     const preview = replies.length ? { text: asyncReplyText(replies), files: [] } : splitChatAttachments(body.text);
     const receiptFiles = [...body.files, ...preview.files].map(({ name }) => ({ name }));
@@ -365,8 +422,9 @@ export function createSessionMessages(
       const result = await send(thread!, deliveryText, sendMode, body.id, body.images, {
         model: body.model, mayResume: task.status === 'finished' || task.status === 'failed', expectedTurnId: body.expectedTurnId,
       });
-      db.prepare('UPDATE messages SET state = ?, detail = ?, queue_id = ? WHERE id = ? AND state = \'dispatching\'')
-        .run(result.state, result.detail ?? null, result.queueId ?? null, body.id);
+      db.prepare("UPDATE messages SET state = ?, detail = ?, queue_id = ?, turn_id = ? WHERE id = ? AND state = 'dispatching'")
+        .run(result.state, result.detail ?? null, result.queueId ?? null,
+          result.turnId ?? (result.state === 'steered' ? body.expectedTurnId ?? null : null), body.id);
       return view(find.get(body.id) as Stored);
     } finally {
       sending.delete(body.id);

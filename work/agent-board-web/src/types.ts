@@ -113,7 +113,7 @@ export type CodexQuestion = {
   id: string; header?: string; text: string; options: { label: string; description?: string }[]; other: boolean; secret: boolean;
 };
 export type CodexPrompt = {
-  id: string; questions: CodexQuestion[]; delivery?: "live" | "queue"; submission?: "queued" | "pending";
+  id: string; questions: CodexQuestion[]; submission?: "queued" | "pending";
 };
 export type CodexQuestionAnswer = { option?: number; text?: string };
 export type CodexSessionControls = {

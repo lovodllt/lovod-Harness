@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { parseAntigravity } from './activities.ts';
 import { createSessionMessages, type MessageAction } from './sessionMessages.ts';
-import { sendNativeCodexMessage } from './codexControls.ts';
+import { sendNativeCodexMessage, startCodexQueue } from './codexControls.ts';
 import type { CodexConnection } from './codexRpc.ts';
 import { messageDigest } from './traceFields.ts';
 
@@ -175,11 +175,96 @@ test('steering keeps its action and expected turn through the send receipt', asy
     assert.equal((await messages.submit(task, body)).state, 'steered');
     assert.equal((await messages.submit(task, body)).state, 'steered');
     await assert.rejects(messages.submit(task, { ...body, expectedTurnId: 'next' }), { status: 409 });
+    assert.equal((await messages.list(task, { inputs: [], turns: [{ turnId: 'in-progress', outcome: 'completed' }] })).messages[0].state, 'completed');
     assert.equal(calls, 1);
   } finally {
     messages.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('a Codex question reply goes directly to its turn and never enters the message queue', async () => {
+  const methods: string[] = [];
+  let status = 'active';
+  let turn = 'prompt-turn';
+  const connection = {
+    async request(method: string, params: { expectedTurnId?: string; clientUserMessageId?: string }) {
+      methods.push(method);
+      if (method === 'thread/read') return { thread: { id: 'thread', status: { type: status } } };
+      if (method === 'thread/turns/list') return { data: [{ id: turn, status: status === 'idle' ? 'completed' : 'inProgress' }] };
+      if (method === 'turn/steer') { assert.equal(params.expectedTurnId, turn); return { turnId: turn }; }
+      if (method === 'turn/start') { assert.equal(params.clientUserMessageId, message.requestId); return { turn: { id: 'reply-turn' } }; }
+      throw new Error('Unexpected method ' + method);
+    },
+    close() {},
+  } as CodexConnection;
+  const message = { mode: 'answer' as const, text: '回答内容', images: [], requestId: randomUUID(), expectedTurnId: turn, mayResume: false };
+  const send = () => sendNativeCodexMessage('thread', message, async () => connection);
+  assert.deepEqual(await send(), { state: 'steered', turnId: turn });
+  status = 'idle';
+  assert.deepEqual(await send(), { state: 'processing', turnId: 'reply-turn' });
+  turn = 'unrelated-turn';
+  assert.equal((await send()).state, 'rejected');
+  assert.equal(methods.filter(method => method === 'turn/steer').length, 1);
+  assert.equal(methods.filter(method => method === 'turn/start').length, 1);
+  assert.equal(methods.some(method => method.startsWith('thread/queue/')), false);
+});
+
+test('Codex starts an owned queue head once its live thread is idle', async () => {
+  const queueId = randomUUID();
+  const id = randomUUID();
+  const requestId = randomUUID();
+  const task = { id: 'codex:' + id, tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  let status = 'active';
+  let head = queueId;
+  let started = 0;
+  const connection = {
+    async request(method: string, params: { queuedSubmissionId?: string }) {
+      if (method === 'thread/read') return { thread: { id, status: { type: status } } };
+      if (method === 'thread/queue/add') {
+        status = 'idle'; // The live turn can end before the collector publishes the next snapshot.
+        return { queuedSubmission: { id: queueId, clientUserMessageId: requestId } };
+      }
+      if (method === 'thread/queue/list') return { data: [{ id: head }] };
+      if (method === 'thread/queue/start') {
+        assert.equal(params.queuedSubmissionId, queueId);
+        started++;
+        return { turn: { id: 'started-turn' } };
+      }
+      throw new Error('Unexpected method ' + method);
+    },
+    close() {},
+  } as CodexConnection;
+  const connect = async () => connection;
+  assert.equal(await startCodexQueue(task, new Set([queueId]), connect), undefined);
+  assert.deepEqual(await sendNativeCodexMessage(id, { mode: 'queue', text: '下一条', images: [], requestId, mayResume: false }, connect),
+    { state: 'processing', queueId, turnId: 'started-turn' });
+  head = randomUUID();
+  assert.equal(await startCodexQueue(task, new Set([queueId]), connect), undefined);
+  assert.equal(started, 1);
+});
+
+test('an existing Codex queue receipt is resumed once and tracks the resulting turn', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-codex-queue-'));
+  const task = { id: 'codex:' + randomUUID(), tool: 'codex', surface: '桌面端', status: 'working' } as const;
+  const queueId = randomUUID();
+  let wakes = 0;
+  const messages = createSessionMessages(join(dir, 'messages.sqlite'), async () => ({ state: 'queued', queueId }),
+    async () => true, undefined, async (_task, owned) => {
+      wakes++;
+      assert.deepEqual([...owned], [queueId]);
+      return { queueId, turnId: 'resumed-turn' };
+    });
+  t.after(async () => {
+    messages.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const receipt = await messages.submit(task, { requestId: randomUUID(), text: '已入队', mode: 'queue' });
+  const idle = { ...task, status: 'idle' } as const;
+  await Promise.all([messages.dispatchReady([idle]), messages.dispatchReady([idle])]);
+  assert.equal(wakes, 1);
+  assert.equal((await messages.list(idle)).messages.find(item => item.id === receipt.id)?.state, 'processing');
+  assert.equal((await messages.list(idle, { inputs: [], turns: [{ turnId: 'resumed-turn', outcome: 'completed' }] })).messages[0].state, 'completed');
 });
 
 test('Antigravity queue survives reopening and sends in order only after the active turn', async () => {

@@ -7,6 +7,7 @@ import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/han
 import { createApiSettings, SettingsError } from './apiSettings.ts';
 import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
 import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel } from './codexControls.ts';
+import { localCodexAvailable } from './codexRpc.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
@@ -89,7 +90,7 @@ collector.on('message', ({ kind, body, serial, status }) => {
     snapshot = body;
     publishSnapshot();
     ready();
-    void messages.dispatchReady(body.tasks).catch(() => console.error('Could not process the Antigravity message queue'));
+    void messages.dispatchReady(body.tasks).catch(() => console.error('Could not process the session message queue'));
   }
   if (kind === 'unavailable') ready();
   if (kind === 'detail') pending.get(serial)?.({ status, body });
@@ -168,13 +169,13 @@ async function answerAsyncQuestion(task: Task, questionId: string, answers: unkn
   if (!prompt) throw new SessionMessageError('这个问题已处理或当前回合已结束。', 409);
   const text = encodeAsyncAnswer(prompt, answers);
   if (!text) throw new SessionMessageError('请为每个问题选择或填写有效答案。', 400);
-  const controls = await codexControls(task);
-  const expectedTurnId = controls?.steerTurnId === prompt.turnId ? prompt.turnId : undefined;
+  if (!prompt.turnId) throw new SessionMessageError('未能确认提问所在的回合，请在原会话回复。', 409);
+  if (!await localCodexAvailable()) throw new SessionMessageError('本机 Codex 未开放直接回复接口，请在原会话回复。', 409);
   const receipt = await messages.submit(task, {
-    requestId: asyncAnswerId(task.id, prompt.id), text, mode: expectedTurnId ? 'steer' : 'queue', expectedTurnId,
-  });
+    requestId: asyncAnswerId(task.id, prompt.id), text, mode: 'answer', expectedTurnId: prompt.turnId,
+  }, true);
   if (receipt.state === 'rejected') throw new SessionMessageError(receipt.detail ?? 'Codex 未接受回答。', 409);
-  return { confirmed: false, queued: receipt.state === 'queued' };
+  return { confirmed: receipt.state === 'steered' || receipt.state === 'processing' || receipt.state === 'completed' };
 }
 
 async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string, url: URL) {
@@ -224,12 +225,11 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions'> & { previousCursor?: string } : undefined;
   const result = before ? { messages: [] } : await messages.list(task, data, queue);
   const asyncPrompts = !before && ['CLI', '桌面端'].includes(task.surface) ? data?.asyncQuestions?.flatMap(prompt => {
-    const live = Boolean(prompt.turnId && controls?.steerTurnId === prompt.turnId);
-    if (!live && (!('mode' in result) || !result.mode)) return [];
+    if (!prompt.turnId) return [];
     const receipt = result.messages.find(item => item.id === asyncAnswerId(task.id, prompt.id));
     const state = receipt?.state;
     return [{
-      id: prompt.id, delivery: live ? 'live' : 'queue',
+      id: prompt.id,
       questions: prompt.questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label }) => ({ label })) })),
       submission: state === 'queued' ? 'queued' : state === 'sending' || state === 'steered' || state === 'unconfirmed' ? 'pending' : undefined,
     }];
