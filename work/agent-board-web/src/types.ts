@@ -1,5 +1,8 @@
 // 与 docs/需求与接口约定.md §3 保持一致
 export type ToolId = "codex" | "claude" | "gemini" | "dsh";
+export type QuotaWindow = { remainingPct: number; resetsAt?: number };
+export type SubscriptionQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow; updatedAt: number };
+export type ToolQuotas = Partial<Record<ToolId, SubscriptionQuota>>;
 export type TaskStatus = "working" | "needs-you" | "idle" | "finished" | "failed" | "unknown";
 
 export type Tool = {
@@ -80,8 +83,9 @@ export type Snapshot = {
   };
   tools: Tool[];
   tasks: Task[];
+  quotas?: ToolQuotas;
 };
-export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number };
+export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number; quotas?: ToolQuotas };
 
 export type Timeline = { id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean };
 

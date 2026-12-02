@@ -293,6 +293,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       ) : (
         <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
           <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool}
+            quotas={actualDevice === "all" ? data?.quotas : devices?.find(item => item.id === actualDevice && item.online)?.quotas}
             onSettings={readOnly ? undefined : () => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"}
             onSessionSettings={() => setSessionSettingsOpen(true)} />
           <section className="list-pane">

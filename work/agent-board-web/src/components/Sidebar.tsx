@@ -1,16 +1,32 @@
 import { Layers, Plug, ChevronRight, Settings2 } from "lucide-react";
-import type { TaskStatus, Tool, ToolId } from "../types";
+import type { SubscriptionQuota, TaskStatus, Tool, ToolId } from "../types";
 import { STATUS_ORDER, STATUS_LABEL, TOOL_META } from "../format";
 import { StatusDot, ToolMark } from "./ui";
 
 type Props = {
   tools: (Tool & { unreadFailureCount: number })[];
+  quotas?: Partial<Record<ToolId, SubscriptionQuota>>;
   selected: ToolId | "all";
   onSelect: (t: ToolId | "all") => void;
   onSettings?: () => void;
   onSessionSettings: () => void;
   apiEnabled: boolean;
 };
+
+const quotaWindows = [
+  { key: "weekly", label: "周额度剩余" },
+  { key: "fiveHour", label: "5 小时额度剩余" },
+] as const;
+const quotaPercent = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
+
+function quotaWindowsOf(quota?: SubscriptionQuota) {
+  return quotaWindows.flatMap(({ key, label }) => {
+    const remaining = quota?.[key]?.remainingPct;
+    return typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 && remaining <= 100
+      ? [{ key, label, remaining }]
+      : [];
+  });
+}
 
 function total(c: Record<TaskStatus, number>) {
   return STATUS_ORDER.reduce((a, s) => a + (c[s] ?? 0), 0);
@@ -25,7 +41,7 @@ function StackBar({ counts }: { counts: Record<TaskStatus, number> }) {
   );
 }
 
-export function Sidebar({ tools, selected, onSelect, onSettings, onSessionSettings, apiEnabled }: Props) {
+export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessionSettings, apiEnabled }: Props) {
   const all = tools.reduce((acc, t) => {
     for (const s of STATUS_ORDER) acc[s] = (acc[s] ?? 0) + (t.counts[s] ?? 0);
     return acc;
@@ -43,13 +59,27 @@ export function Sidebar({ tools, selected, onSelect, onSettings, onSessionSettin
         <span className="tool-count">{total(all)}</span>
       </button>
       {tools.map((t) => {
+        const name = TOOL_META[t.id]?.name ?? t.name;
         const attention = (t.counts["needs-you"] ?? 0) + t.unreadFailureCount;
+        const windows = quotaWindowsOf(quotas?.[t.id]);
+        const quotaSummary = windows.map(({ label, remaining }) => `${label} ${quotaPercent.format(remaining)}%`).join(" · ");
         return (
-          <button key={t.id} className={`tool-item${selected === t.id ? " active" : ""}`} onClick={() => onSelect(t.id)}>
-            <ToolMark tool={t.id} />
+          <button key={t.id} className={`tool-item${selected === t.id ? " active" : ""}`} aria-label={name}
+            aria-description={quotaSummary || undefined} onClick={() => onSelect(t.id)}>
+            {quotaSummary ? (
+              <span className="tool-quota-mark" title={quotaSummary}>
+                <ToolMark tool={t.id} />
+                <svg viewBox="0 0 28 28" className="tool-quota-rings" aria-hidden="true" focusable="false">
+                  <circle cx="14" cy="14" r="12.75" className="tool-quota-track" />
+                  {windows.sort((left, right) => right.remaining - left.remaining).map(({ key, remaining }) =>
+                    remaining > 0 && <circle key={key} cx="14" cy="14" r="12.75" pathLength="100"
+                      className={`tool-quota-ring quota-${key}`} strokeDasharray={remaining === 100 ? undefined : `${remaining} 100`} />)}
+                </svg>
+              </span>
+            ) : <ToolMark tool={t.id} />}
             <span className="tool-body">
               <span className="tool-name">
-                {TOOL_META[t.id]?.name ?? t.name}
+                {name}
                 {attention > 0 && <span className="badge-attn" title="需要关注">{attention}</span>}
               </span>
               <span className="tool-sub" title={t.surfaces.join(" · ")}>{t.surfaces.join(" · ") || "未识别端"}</span>
