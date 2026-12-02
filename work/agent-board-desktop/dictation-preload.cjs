@@ -5,3 +5,8 @@ contextBridge.exposeInMainWorld('lookoutDictation', {
   setEnabled: (enabled) => ipcRenderer.invoke('lookout:dictation-enabled', enabled),
   start: () => ipcRenderer.invoke('lookout:dictation-start'),
 });
+
+contextBridge.exposeInMainWorld('lookoutFailureAcknowledgements', {
+  read: () => ipcRenderer.invoke('lookout:failures-read'),
+  mark: (id, at) => ipcRenderer.invoke('lookout:failures-mark', id, at),
+});

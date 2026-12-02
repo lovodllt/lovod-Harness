@@ -4,7 +4,7 @@ import { STATUS_ORDER, STATUS_LABEL, TOOL_META } from "../format";
 import { StatusDot, ToolMark } from "./ui";
 
 type Props = {
-  tools: Tool[];
+  tools: (Tool & { unreadFailureCount: number })[];
   selected: ToolId | "all";
   onSelect: (t: ToolId | "all") => void;
   onSettings?: () => void;
@@ -43,7 +43,7 @@ export function Sidebar({ tools, selected, onSelect, onSettings, onSessionSettin
         <span className="tool-count">{total(all)}</span>
       </button>
       {tools.map((t) => {
-        const attention = (t.counts["needs-you"] ?? 0) + (t.counts.failed ?? 0);
+        const attention = (t.counts["needs-you"] ?? 0) + t.unreadFailureCount;
         return (
           <button key={t.id} className={`tool-item${selected === t.id ? " active" : ""}`} onClick={() => onSelect(t.id)}>
             <ToolMark tool={t.id} />

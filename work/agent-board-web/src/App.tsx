@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Link2, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
 import { demoSnapshot } from "./mock";
@@ -16,14 +16,37 @@ import { buildTaskTree, expandedTasks, filterTaskTree, type TaskBranch } from ".
 import { dictation, type DictationStatus } from "./dictation";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
-const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus) => boolean }[] = [
+const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus, unreadFailure: boolean) => boolean }[] = [
   { id: "live", label: "未关闭", match: (s) => s !== "finished" },
-  { id: "attention", label: "需关注", match: (s) => s === "needs-you" || s === "failed" },
+  { id: "attention", label: "需关注", match: (s, unreadFailure) => s === "needs-you" || unreadFailure },
   { id: "working", label: "工作中", match: (s) => s === "working" },
   { id: "idle", label: "空闲", match: (s) => s === "idle" || s === "unknown" },
   { id: "finished", label: "已关闭", match: (s) => s === "finished" },
   { id: "all", label: "全部", match: () => true },
 ];
+
+const VIEWED_FAILURES_KEY = "lookout-viewed-failures";
+
+declare global {
+  interface Window {
+    lookoutFailureAcknowledgements?: {
+      read(): Promise<Record<string, number>>;
+      mark(id: string, at: number): Promise<void>;
+    };
+  }
+}
+
+function readViewedFailures() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(VIEWED_FAILURES_KEY) ?? "{}") as Record<string, unknown> | null;
+    return new Map(Object.entries(saved ?? {}).filter((entry): entry is [string, number] =>
+      typeof entry[1] === "number" && Number.isFinite(entry[1])));
+  } catch { return new Map<string, number>(); }
+}
+
+function failureAt(task: Task) {
+  return task.turn?.endedAt ?? task.statusSince ?? task.updatedAt;
+}
 
 function useNow(ms = 1000) {
   const [now, setNow] = useState(Date.now());
@@ -60,6 +83,30 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("task"));
   const [collapsedBranches, setCollapsedBranches] = useState(() => new Set<string>());
+  const [viewedFailures, setViewedFailures] = useState(readViewedFailures);
+
+  useEffect(() => {
+    let current = true;
+    void window.lookoutFailureAcknowledgements?.read().then(saved => {
+      if (current) setViewedFailures(viewed => new Map([...Object.entries(saved), ...viewed]));
+    }).catch(() => { /* Use the acknowledgements already stored by the browser. */ });
+    return () => { current = false; };
+  }, []);
+
+  useEffect(() => {
+    try { localStorage.setItem(VIEWED_FAILURES_KEY, JSON.stringify(Object.fromEntries(viewedFailures))); }
+    catch { /* Keep acknowledgements for the current page if storage is unavailable. */ }
+  }, [viewedFailures]);
+
+  const markFailureViewed = useCallback((task: Task) => {
+    if (task.status !== "failed") return;
+    const at = failureAt(task);
+    void window.lookoutFailureAcknowledgements?.mark(task.id, at).catch(() => { /* The browser still stores this acknowledgement. */ });
+    setViewedFailures(current => {
+      if (current.get(task.id) === at) return current;
+      return new Map(current).set(task.id, at);
+    });
+  }, []);
 
   useEffect(() => {
     let current = true;
@@ -91,10 +138,12 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
     [data, actualDevice]);
   const deviceTasks = useMemo(() => allDeviceTasks.filter(task => sessionIsVisible(task, now, preferences.historyDays)),
     [allDeviceTasks, now, preferences.historyDays]);
+  const unreadFailures = useMemo(() => new Set(deviceTasks.filter(task =>
+    task.status === "failed" && viewedFailures.get(task.id) !== failureAt(task)).map(task => task.id)), [deviceTasks, viewedFailures]);
   const tree = useMemo(() => buildTaskTree(allDeviceTasks, deviceTasks), [allDeviceTasks, deviceTasks]);
   const groups = useMemo(() => {
     const f = STATUS_FILTERS.find((x) => x.id === statusFilter)!;
-    const eligible = new Set(deviceTasks.filter(t => (tool === "all" || t.tool === tool) && f.match(t.status)).map(t => t.id));
+    const eligible = new Set(deviceTasks.filter(t => (tool === "all" || t.tool === tool) && f.match(t.status, unreadFailures.has(t.id))).map(t => t.id));
     const groups = new Map<ToolId, TaskBranch[]>();
     for (const branch of filterTaskTree(tree.roots, eligible, query.trim().toLowerCase())) {
       const group = groups.get(branch.task.tool);
@@ -102,7 +151,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       else groups.set(branch.task.tool, [branch]);
     }
     return [...groups];
-  }, [tree, deviceTasks, tool, statusFilter, query]);
+  }, [tree, deviceTasks, tool, statusFilter, query, unreadFailures]);
   const navigation = useMemo(() => groups.flatMap(([, branches]) => expandedTasks(branches, collapsedBranches)),
     [groups, collapsedBranches]);
 
@@ -133,11 +182,15 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         i = navigation.findIndex(task => task.id === anchorId);
       }
       const n = e.key === "j" || e.key === "ArrowDown" ? Math.min(navigation.length - 1, i + 1) : Math.max(0, i - 1);
-      if (navigation[n]) { e.preventDefault(); setSelectedId(navigation[n].id); }
+      if (navigation[n]) {
+        e.preventDefault();
+        setSelectedId(navigation[n].id);
+        markFailureViewed(navigation[n]);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [navigation, selectedId, settingsOpen, tree.parents]);
+  }, [navigation, selectedId, settingsOpen, tree.parents, markFailureViewed]);
 
   const selectedBranch = selectedId ? tree.branches.get(selectedId) : undefined;
   const selected: Task | undefined = selectedBranch?.task;
@@ -145,6 +198,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const timeline = useTimeline(selected?.deviceOnline === false ? null : selected?.id ?? null, preferences.timelineKiB * BYTES_PER_KIB);
 
   function selectTask(id: string) {
+    const task = tree.branches.get(id)?.task;
+    if (task) markFailureViewed(task);
     const ancestors: string[] = [];
     for (let parent = tree.parents.get(id); parent; parent = tree.parents.get(parent.id)) {
       ancestors.push(parent.id);
@@ -170,19 +225,24 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
 
   const totals = useMemo(() => {
     const c: Record<TaskStatus, number> = { "needs-you": 0, working: 0, failed: 0, idle: 0, unknown: 0, finished: 0 };
-    for (const t of deviceTasks) if (t.deviceOnline !== false) c[t.status]++;
+    for (const t of deviceTasks) if (t.deviceOnline !== false && (t.status !== "failed" || unreadFailures.has(t.id))) c[t.status]++;
     return c;
-  }, [deviceTasks]);
+  }, [deviceTasks, unreadFailures]);
 
   const sidebarTools = useMemo(() => (data?.tools ?? []).map((tool) => {
     const counts = Object.fromEntries(STATUS_ORDER.map((status) => [status, 0])) as Record<TaskStatus, number>;
-    for (const task of deviceTasks) if (task.tool === tool.id) counts[task.status]++;
-    return { ...tool, counts };
-  }), [data, deviceTasks]);
+    let unreadFailureCount = 0;
+    for (const task of deviceTasks) {
+      if (task.tool !== tool.id) continue;
+      counts[task.status]++;
+      if (unreadFailures.has(task.id)) unreadFailureCount++;
+    }
+    return { ...tool, counts, unreadFailureCount };
+  }), [data, deviceTasks, unreadFailures]);
 
   const filterCount = (id: StatusFilter) => {
     const f = STATUS_FILTERS.find((x) => x.id === id)!;
-    return deviceTasks.filter((t) => (tool === "all" || t.tool === tool) && f.match(t.status)).length;
+    return deviceTasks.filter((t) => (tool === "all" || t.tool === tool) && f.match(t.status, unreadFailures.has(t.id))).length;
   };
 
   return (
@@ -190,7 +250,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       <header className="topbar">
         <div className="brand"><Radar size={18} /><span>lovod-lookout</span></div>
         <div className="kpis">
-          {(["needs-you", "working", "failed", "idle"] as TaskStatus[]).map((s) => (
+          {(["needs-you", "working", "failed", "idle"] as TaskStatus[]).filter(s => s !== "failed" || totals.failed > 0).map((s) => (
             <button key={s} className={`kpi kpi-${s}${totals[s] ? "" : " zero"}`}
               onClick={() => setStatusFilter(s === "needs-you" || s === "failed" ? "attention" : s === "working" ? "working" : "idle")}>
               <StatusDot status={s} /><b>{totals[s]}</b>{STATUS_LABEL[s]}

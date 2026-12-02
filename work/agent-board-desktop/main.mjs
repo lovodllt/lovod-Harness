@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDesktopBoard } from './desktopBoard.mjs';
 import { desktopDictation } from './dictation.mjs';
+import { failureAcknowledgements } from './failureAcknowledgements.mjs';
 
 const resources = fileURLToPath(new URL('.', import.meta.url));
 const runtime = join(resources, 'work', 'agent-board-preview');
@@ -205,23 +206,32 @@ async function start() {
   writeLog('桌面看板 ' + localOrigin + '\n');
 
   const dictation = desktopDictation(stateDirectory);
-  function validateDictationWindow(event) {
+  const failures = failureAcknowledgements(stateDirectory);
+  function validateBoardWindow(event) {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
       || event.senderFrame !== event.sender.mainFrame || new URL(event.senderFrame.url).origin !== localOrigin) {
-      throw new Error('请在本机看板内使用系统听写。');
+      throw new Error('请在本机桌面看板内操作。');
     }
   }
+  ipcMain.handle('lookout:failures-read', event => {
+    validateBoardWindow(event);
+    return failures.read();
+  });
+  ipcMain.handle('lookout:failures-mark', (event, id, at) => {
+    validateBoardWindow(event);
+    return failures.mark(id, at);
+  });
   ipcMain.handle('lookout:dictation-status', event => {
-    validateDictationWindow(event);
+    validateBoardWindow(event);
     return dictation.status();
   });
   ipcMain.handle('lookout:dictation-enabled', (event, enabled) => {
-    validateDictationWindow(event);
+    validateBoardWindow(event);
     if (typeof enabled !== 'boolean') throw new Error('无效的听写设置。');
     return dictation.setEnabled(enabled);
   });
   ipcMain.handle('lookout:dictation-start', event => {
-    validateDictationWindow(event);
+    validateBoardWindow(event);
     if (!mainWindow.isFocused()) throw new Error('请先聚焦会话输入框。');
     return dictation.start(mainWindow.getNativeWindowHandle());
   });

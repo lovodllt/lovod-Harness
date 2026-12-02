@@ -29,7 +29,7 @@ await build({
 });
 await Promise.all([
   ...['package.json', 'main.mjs', 'desktopBoard.mjs', 'dictation.mjs', 'dictation-preload.cjs', 'windows-dictation.cs', 'windows-dictation.ps1',
-    'sync-preload.cjs', 'sync.html', 'sync.css', 'sync.js'].map(name => cp(join(desktop, name), join(destination, name))),
+    'failureAcknowledgements.mjs', 'sync-preload.cjs', 'sync.html', 'sync.css', 'sync.js'].map(name => cp(join(desktop, name), join(destination, name))),
   cp(join(web, 'public/board-192.png'), join(destination, 'board-192.png')),
   cp(join(web, 'dist'), join(destination, 'work/agent-board-web/dist'), { recursive: true }),
   cp(join(backend, 'node_modules/ws'), join(workers, 'node_modules/ws'), { recursive: true }),
