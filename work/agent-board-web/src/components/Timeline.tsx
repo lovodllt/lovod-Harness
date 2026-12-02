@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronRight, Copy, Check } from "lucide-react";
 import type { Step, StepKind } from "../types";
 import { clock, dayLabel, duration, basename } from "../format";
 import { KindIcon, KIND_LABEL, StateIcon } from "./ui";
+import { ChatText } from "./ChatText";
 
 type Filter = "all" | "action" | "command" | "edit" | "talk";
 const FILTERS: { id: Filter; label: string; kinds?: StepKind[] }[] = [
@@ -33,36 +34,69 @@ function hasBody(s: Step) {
   return !!(s.command || s.output || s.text || (s.paths && s.paths.length) || s.cwd);
 }
 
+const isDialogue = (step: Step) => step.kind === "user" || step.kind === "message";
+const imageLine = /^(?:!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)\s*|<img\b[^>]*>\s*)+$/i;
+
+function dialogueText(step: Step) {
+  const text = (step.text ?? step.title).trim();
+  return text.split(/\r?\n/).some(line => line.trim() && !imageLine.test(line.trim())) ? text : "";
+}
+
 function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultOpen: boolean }) {
-  const [open, setOpen] = useState(defaultOpen);
-  const expandable = step.kind !== "user" && step.kind !== "message" && hasBody(step);
-  const label = step.kind === "message" ? step.text || step.title : step.title;
+  const dialogue = isDialogue(step);
+  const [open, setOpen] = useState(defaultOpen && !dialogue);
+  const [overflow, setOverflow] = useState(false);
+  const preview = useRef<HTMLDivElement>(null);
+  const messageId = useId();
+  const text = dialogue ? (step.text ?? step.title).trim() : "";
+  const firstLine = text.split(/\r?\n/).map(line => line.trim()).find(line => line && !imageLine.test(line)
+    && !/^(?:`{3,}\w*|~{3,}\w*|\$\$)$/.test(line)) ?? text;
+  const expandable = dialogue ? text !== firstLine || overflow : hasBody(step);
   const dur = step.state === "running" ? duration(now - step.at) : duration(step.durationMs);
+
+  useLayoutEffect(() => {
+    const target = preview.current;
+    if (!target) return;
+    const check = () => setOverflow(target.getBoundingClientRect().height > target.parentElement!.clientHeight + 1);
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [firstLine, open]);
 
   return (
     <li className={`step k-${step.kind} s-${step.state}${open ? " open" : ""}`}>
       <div
-        className={`step-head${expandable ? " clickable" : ""}`}
-        onClick={expandable ? () => setOpen(!open) : undefined}
+        className={`step-head${expandable && !dialogue ? " clickable" : ""}`}
+        onClick={expandable && !dialogue ? () => setOpen(!open) : undefined}
       >
         <span className="step-time">{clock(step.at)}</span>
         <span className={`step-icon ki-${step.kind}`} title={KIND_LABEL[step.kind]}><KindIcon kind={step.kind} size={13} /></span>
-        <span className="step-main">
-          <span className="step-title">
-            {label}
-            {step.count && step.count > 1 ? <span className="step-count">×{step.count}</span> : null}
-          </span>
+        <div className="step-main">
+          {dialogue ? <div id={messageId} className="step-message">
+            {open ? <ChatText text={text} preserveLines textOnly /> : <div className="step-message-preview" role="group" aria-label={firstLine}>
+              <div ref={preview} inert><ChatText text={firstLine} preserveLines textOnly /></div>
+            </div>}
+          </div> : <span className="step-title">
+              {step.title}
+              {step.count && step.count > 1 ? <span className="step-count">×{step.count}</span> : null}
+            </span>}
           {step.detail && <span className={`step-detail${step.state === "failed" ? " c-failed" : ""}`}>{step.detail}</span>}
-        </span>
+        </div>
         <span className="step-right">
           {step.diff && <span className="diffstat"><b>+{step.diff.added}</b><i>−{step.diff.removed}</i></span>}
           {step.exitCode != null && step.exitCode !== 0 && <span className="exit-bad">exit {step.exitCode}</span>}
           {dur && <span className="step-dur">{dur}</span>}
           <StateIcon state={step.state} size={13} />
-          {expandable && <ChevronRight size={13} className="chev" />}
+          {dialogue ? <span className="step-message-toggle-slot">
+            {expandable && <button type="button" className="step-message-toggle" aria-controls={messageId} aria-expanded={open}
+              aria-label={open ? "折叠消息" : "展开消息"} title={open ? "折叠消息" : "展开消息"} onClick={() => setOpen(!open)}>
+              <ChevronRight size={13} className="chev" />
+            </button>}
+          </span> : expandable && <ChevronRight size={13} className="chev" />}
         </span>
       </div>
-      {open && expandable && (
+      {open && expandable && !dialogue && (
         <div className="step-body">
           {step.command && (
             <div className="code-block">
@@ -100,7 +134,8 @@ export function TimelineView({ steps, now, truncated, limitedByLength, loading }
 
   const visible = useMemo(() => {
     const f = FILTERS.find((x) => x.id === filter)!;
-    return steps.filter((s) => (showWait || s.kind !== "wait" || s.state === "running") && (!f.kinds || f.kinds.includes(s.kind)));
+    return steps.filter((s) => (showWait || s.kind !== "wait" || s.state === "running")
+      && (!f.kinds || f.kinds.includes(s.kind)) && (!isDialogue(s) || dialogueText(s)));
   }, [steps, filter, showWait]);
 
   const waitCount = steps.filter((s) => s.kind === "wait").reduce((a, s) => a + (s.count ?? 1), 0);

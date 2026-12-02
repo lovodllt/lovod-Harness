@@ -122,10 +122,12 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
       previous.nativeId ??= nativeId;
       return previous.id;
     }
-    const step = { id, kind, at, title: sentence(text) ?? (kind === 'user' ? '用户指令' : 'AI 回复'), text: cut(text, 2000), state: 'done' as const, turnId };
+    const chatText = prepared.text + (body === text ? '' : '…');
+    const stepText = chatText || (files.length ? `文件附件：${files.map(file => file.name).join('、')}` : '');
+    const step = { id, kind, at, title: sentence(stepText) ?? (kind === 'user' ? '用户指令' : 'AI 回复'), text: stepText, state: 'done' as const, turnId };
     entries.set(id, { step });
     chat.set(id, {
-      text: prepared.text + (body === text ? '' : '…'), images: images.length ? images : undefined,
+      text: chatText, images: images.length ? images : undefined,
       files: files.length ? files : undefined, phase,
     });
     seenMessages.set(key, { id, nativeId });
@@ -279,7 +281,8 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
     }
     stats.filesChanged = files.size;
     const newest = steps.reverse();
-    return { depth: !entries.size ? 'session-only' : depth, truncated, steps: newest, conversation: recentConversation(newest, chat, userLimit), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
+    const timeline = newest.filter(step => step.text !== '' || !chat.get(step.id)?.images?.length);
+    return { depth: !entries.size ? 'session-only' : depth, truncated, steps: timeline, conversation: recentConversation(newest, chat, userLimit), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
   }
 
   return { entries, message, start, end, call, finish, updatePlan, setTokens, result, error, get turnId() { return turnId; }, get turnSeen() { return turnSeen; }, get outcome() { return outcome; } };

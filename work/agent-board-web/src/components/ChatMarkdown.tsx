@@ -58,9 +58,9 @@ const components: Components = {
   a: ({ href, children }) => /^https?:\/\//i.test(href ?? "") ? <a href={href} target="_blank" rel="noreferrer">{children}</a> : <>{children}</>,
 };
 
-export default function ChatMarkdown({ text, preserveLines }: { text: string; preserveLines: boolean }) {
+export default function ChatMarkdown({ text, preserveLines, textOnly }: { text: string; preserveLines: boolean; textOnly?: boolean }) {
   return <div className="chat-text chat-markdown">
-    <Markdown skipHtml components={components} remarkPlugins={preserveLines ? [remarkGfm, remarkMath, chatEmphasis, remarkBreaks] : [remarkGfm, remarkMath, chatEmphasis]}
+    <Markdown skipHtml disallowedElements={textOnly ? ["img"] : undefined} components={components} remarkPlugins={preserveLines ? [remarkGfm, remarkMath, chatEmphasis, remarkBreaks] : [remarkGfm, remarkMath, chatEmphasis]}
       rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false }]]}>{text}</Markdown>
   </div>;
 }

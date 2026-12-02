@@ -129,6 +129,7 @@ test('recent dialogue starts at the fifth latest user message even when commands
   assert.equal(parsed.conversation?.filter(message => message.role === 'user').length, 5);
   assert.equal(parsed.conversation?.[0].text, '指令 7');
   assert.equal(parsed.conversation?.at(-1)?.text, longReply);
+  assert.equal(parsed.steps.find(step => step.kind === 'message')?.text, longReply);
   assert.equal(parsed.conversation?.at(-2)?.id, parsed.messageEvidence?.at(-1)?.messageId);
 });
 
@@ -178,7 +179,19 @@ test('Codex desktop keeps the text and attachments from one send in one message'
   assert.equal(user.text, '请一起看。');
   assert.deepEqual(user.images, [image]);
   assert.deepEqual(user.files, [{ name: 'values.txt', text: 'first line' }, { name: 'report.pdf' }]);
+  assert.equal(result.steps.find(step => step.kind === 'user')?.text, '请一起看。');
   assert.equal(result.messageEvidence?.find(entry => entry.clientId === 'client')?.messageId, user.id);
+});
+
+test('Codex keeps image-only messages in the chat and omits them from the timeline', () => {
+  const image = 'data:image/png;base64,iVBORw0KGgo=';
+  const result = parseCodex(jsonl([
+    codex(0, { type: 'task_started', turn_id: 't' }),
+    codex(1, { type: 'message', role: 'user', content: [{ type: 'input_image', image_url: image }] }, 'response_item'),
+    codex(2, { type: 'message', role: 'assistant', content: [{ type: 'output_image', image_url: image }] }, 'response_item'),
+  ]));
+  assert.deepEqual(result.conversation?.map(message => [message.role, message.images]), [['user', [image]], ['assistant', [image]]]);
+  assert.ok(!result.steps.some(step => step.kind === 'user' || step.kind === 'message'));
 });
 
 test('Codex classifies commentary and keeps the formal response and elapsed time', () => {

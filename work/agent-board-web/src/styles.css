@@ -636,8 +636,12 @@ pre, code { font-family: var(--mono); }
 .step-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-top: 1px; }
 .step-title { font-size: 12.5px; color: var(--text); word-break: break-word; }
 .k-turn .step-title, .k-wait .step-title { color: var(--text-3); }
-.k-user .step-title, .k-message .step-title { font-weight: 600; }
-.k-message .step-title { white-space: pre-wrap; }
+.step-message { min-width: 0; font-weight: 600; }
+.step-message .chat-text { font-size: 12.5px; line-height: 20px; }
+.step-message-preview { max-height: 20px; overflow: hidden; }
+.step-message-toggle-slot { width: 24px; height: 20px; }
+.step-message-toggle { display: grid; width: 24px; height: 20px; place-items: center; padding: 0; border-radius: 5px; }
+.step-message-toggle:hover { background: var(--hover); color: var(--text); }
 .s-running .step-title { font-weight: 600; }
 .step-count { margin-left: 6px; font-size: 11px; color: var(--text-3); font-family: var(--mono); }
 .step-detail { font-size: 11.5px; color: var(--text-3); }

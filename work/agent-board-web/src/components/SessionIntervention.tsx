@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, X } from "lucide-react";
 import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
@@ -7,6 +7,7 @@ import { duration, TOOL_META } from "../format";
 import type { ConversationEntry, MessageAction, SessionMessage, Task } from "../types";
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
+import { ChatText } from "./ChatText";
 import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
@@ -15,15 +16,8 @@ const receiptLabels: Record<SessionMessage["state"], string> = {
   interrupted: "执行中止", rejected: "发送失败", unconfirmed: "待确认", deleted: "已删除",
 };
 const timeLabel = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-const ChatMarkdown = lazy(() => import("./ChatMarkdown"));
 const LOCAL_RECEIPTS = 20;
 type OutgoingRequest = Parameters<typeof sendSessionMessage>[1];
-const ChatText = memo(function ChatText({ text, role }: Pick<ConversationEntry, "text" | "role">) {
-  if (!text) return null;
-  return <Suspense fallback={<div className="chat-text chat-plain">{text}</div>}>
-    <ChatMarkdown text={text} preserveLines={role === "user"} />
-  </Suspense>;
-});
 
 function AndroidBoardImage({ path, alt }: { path: string; alt: string }) {
   const [image, setImage] = useState("");
@@ -58,7 +52,7 @@ function MessageContents({ text, role, images, files }: Pick<ConversationEntry, 
           : <img key={index} src={url} alt={alt} loading="lazy" />;
       })}
     </div>}
-    <ChatText text={text} role={role} />
+    <ChatText text={text} preserveLines={role === "user"} />
   </>;
 }
 
