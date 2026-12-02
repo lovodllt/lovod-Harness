@@ -197,16 +197,16 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
           <PlanCard task={task} />
           <StatsCard task={task} fileCount={fileCount} />
           <FilesCard files={files} total={fileCount} />
-          {task.depth === "session-only" && (
+          {task.depth === "session-only" && !timeline.loading && !details && !selectedTimeline?.steps.length && (
             <div className="card hint">
               <Info size={13} /> 这个工具目前只能读到会话级状态，暂时拿不到命令、文件等执行细节。
             </div>
           )}
         </div>
         <TimelineView
-          steps={timeline.data?.steps ?? []}
-          truncated={timeline.data?.truncated ?? false}
-          limitedByLength={timeline.data?.limitedByLength ?? false}
+          steps={selectedTimeline?.steps ?? []}
+          truncated={selectedTimeline?.truncated ?? false}
+          limitedByLength={selectedTimeline?.limitedByLength ?? false}
           loading={timeline.loading}
           now={now}
         />
