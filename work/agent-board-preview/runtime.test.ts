@@ -9,7 +9,7 @@ import * as zlib from 'node:zlib';
 import { activeLinuxLocks } from './codexWriterLocks.ts';
 import { decodeDshTail } from './logs.ts';
 import { createSummarizer, DEFAULT_SUMMARY_TIMEOUT_MS, readSummarizerConfig } from './summarizer.ts';
-import { DAY_MS, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
+import { DAY_MS, detailSessionIds, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
 import { newStats, type Activity, type Task } from './types.ts';
 
 const zstd = zlib as unknown as { zstdCompressSync(data: Buffer, options: object): Buffer; constants: { ZSTD_c_checksumFlag: number } };
@@ -133,6 +133,19 @@ test('inactive records expire after a day by default and can be collected for th
   assert.equal(visibleSession('needs-you', 1, now + 1), true);
   assert.equal(visibleSession('idle', 1, 2 * DAY_MS + 1, HISTORY_AVAILABLE_MS), true);
   assert.equal(visibleSession('idle', 1, HISTORY_AVAILABLE_MS + 2, HISTORY_AVAILABLE_MS), false);
+});
+
+test('visible branches give their older parents and ancestors detailed activity', () => {
+  const now = 4 * DAY_MS;
+  const create = (id: string, age: number, attachedTo?: string) => ({
+    id, attachedTo, status: 'idle' as const, lastWriteAt: now - age, statusSince: null, startedAt: null,
+  });
+  const sessions = [
+    create('recent', 1), create('branch', 2000, 'parent'),
+    create('parent', 2 * DAY_MS, 'root'), create('root', 3 * DAY_MS),
+    create('unrelated', 2 * DAY_MS), create('orphan', 4, 'missing'),
+  ];
+  assert.deepEqual([...detailSessionIds(sessions, now, 1)], ['recent', 'parent', 'root']);
 });
 
 test('recent active sessions can establish tool presence when the adapter does not report alive', () => {

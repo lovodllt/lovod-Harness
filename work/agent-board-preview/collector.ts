@@ -18,7 +18,7 @@ import { CONVERSATION_PAGE_USERS, conversationPage } from './conversationHistory
 import { createLogReader } from './logs.ts';
 import type { MessageEvents } from './sessionMessages.ts';
 import { resolveTaskStatus, timelineForStatus } from './sessionStatus.ts';
-import { HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
+import { detailSessionIds, HISTORY_AVAILABLE_MS, sessionShowsToolInUse, sessionUpdatedAt, visibleSession } from './sessionVisibility.ts';
 import { createSummarizer, readSummarizerConfig } from './summarizer.ts';
 import { rulesStage } from './taskStage.ts';
 import { display } from './traceFields.ts';
@@ -77,11 +77,11 @@ async function refresh() {
     }
     const all = discovered.filter(session => detected.has(provider[session.source]) && visibleSession(session.status, sessionUpdatedAt(session), now, HISTORY_AVAILABLE_MS))
       .sort((left, right) => sessionUpdatedAt(right) - sessionUpdatedAt(left));
-    const detailIds = new Set(all.filter(session => visibleSession(session.status, sessionUpdatedAt(session), now)).slice(0, 15).map(session => session.id));
     const list = [...all].sort((left, right) => {
       const active = (session: Session) => Number(session.status === 'working' || session.status === 'needs-you');
       return active(right) - active(left) || sessionUpdatedAt(right) - sessionUpdatedAt(left);
     }).slice(0, 60);
+    const detailIds = detailSessionIds(list, now, 15);
     const activeSummarizer = summarizer;
     const observed = await Promise.all(list.map(async session => {
       const parsed = detailIds.has(session.id) ? await logs.read(session).catch(() => undefined) : undefined;
