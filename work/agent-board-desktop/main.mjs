@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, session, shell, Tray, utilityProcess } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, session, shell, Tray, utilityProcess } from 'electron';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDesktopBoard, requestDeadline } from './desktopBoard.mjs';
 import { desktopDictation } from './dictation.mjs';
 import { failureAcknowledgements } from './failureAcknowledgements.mjs';
+import { desktopNotices } from './desktopNotices.mjs';
 
 const resources = fileURLToPath(new URL('.', import.meta.url));
 const runtime = join(resources, 'work', 'agent-board-preview');
@@ -25,6 +26,38 @@ let remoteOrigin;
 let pairedDevice;
 let desktopBoard;
 let dictation;
+let notices;
+const activeNotifications = new Set();
+
+function configureWindowsNotices() {
+  if (process.platform !== 'win32') return;
+  const id = 'io.github.lovodllt.lookout';
+  app.setAppUserModelId(id);
+  const shortcut = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'lovod-lookout.lnk');
+  try { shell.writeShortcutLink(shortcut, 'update', { appUserModelId: id }); }
+  catch { /* Portable builds may not have a Start menu shortcut. */ }
+}
+
+function showNotice(event) {
+  const notification = new Notification({
+    title: event.kind === 'question' ? '会话等你回答' : '会话已完成',
+    body: String(event.title || 'lovod-lookout').replace(/[\r\n]+/g, ' ').slice(0, 140),
+    icon,
+  });
+  activeNotifications.add(notification);
+  const release = () => activeNotifications.delete(notification);
+  notification.once('close', release);
+  notification.once('failed', release);
+  notification.once('click', () => {
+    release();
+    showMain();
+    const contents = mainWindow?.webContents;
+    const open = () => { if (contents && !contents.isDestroyed()) contents.send('lookout:notice-open', event.taskId); };
+    if (contents?.isLoadingMainFrame()) contents.once('did-finish-load', open);
+    else open();
+  });
+  notification.show();
+}
 
 function safeHttps(value) {
   if (typeof value !== 'string' || value.length > 512) return;
@@ -181,6 +214,7 @@ async function readPairing() {
 async function start() {
   stateDirectory = app.getPath('userData');
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 });
+  configureWindowsNotices();
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   let localHub;
@@ -220,6 +254,25 @@ async function start() {
       throw new Error('请在本机桌面看板内操作。');
     }
   }
+  const noticeSupported = Notification.isSupported();
+  if (noticeSupported) {
+    notices = await desktopNotices(stateDirectory, async () => {
+      const snapshot = await probe(localOrigin, '/api/v2/snapshot');
+      return snapshot.tasks;
+    }, showNotice);
+  }
+  ipcMain.handle('lookout:notices-read', event => {
+    validateBoardWindow(event);
+    return { available: noticeSupported, preferences: notices?.read() };
+  });
+  ipcMain.handle('lookout:notices-save', async (event, value) => {
+    validateBoardWindow(event);
+    if (!notices) throw new Error('当前系统不支持桌面通知。');
+    if (!value || ['enabled', 'question', 'completed'].some(key => typeof value[key] !== 'boolean')) {
+      throw new Error('无效的提醒设置。');
+    }
+    return { available: true, preferences: await notices.save(value) };
+  });
   ipcMain.handle('lookout:failures-read', event => {
     validateBoardWindow(event);
     return failures.read();
@@ -280,6 +333,8 @@ else {
   app.on('before-quit', () => {
     quitting = true;
     dictation?.cancel();
+    notices?.close();
+    for (const notification of activeNotifications) notification.close();
     tray?.destroy();
     desktopBoard?.close();
     for (const child of services) child.kill();

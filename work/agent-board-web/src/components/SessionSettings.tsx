@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Mic, Settings2, X } from "lucide-react";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
+import { ANDROID } from "../boardTransport";
+import type { NotificationStatus } from "../sessionNotifications";
+import { defaultNoticePreferences, type NoticePreferences } from "../../../agent-board-desktop/sessionNotices.mjs";
 import {
   DEFAULT_SESSION_PREFERENCES, MAX_HISTORY_DAYS, MAX_TIMELINE_KIB, MIN_TIMELINE_KIB,
   validHistoryDays, validTimelineLength, validUserMessageLimit, type SessionPreferences,
@@ -13,9 +16,12 @@ const dictationNotes: Record<DictationStatus["provider"], { available: string; u
   unsupported: { available: "", unavailable: "当前平台未提供可调用的系统听写。" },
 };
 
-export function SessionSettings({ preferences, voiceInput, voiceStatusError, onVoiceToggle, onSave, onClose }: {
+export function SessionSettings({ preferences, voiceInput, voiceStatusError, onVoiceToggle, onSave, onClose,
+  notifications, notificationsError, onNotificationChange }: {
   preferences: SessionPreferences; onSave: (value: SessionPreferences) => void; onClose: () => void;
   voiceInput?: DictationStatus; voiceStatusError: boolean; onVoiceToggle: (enabled: boolean) => Promise<void>;
+  notifications?: NotificationStatus; notificationsError: boolean;
+  onNotificationChange: (value: NoticePreferences, requestPermission: boolean) => Promise<void>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
@@ -27,6 +33,10 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
   const [error, setError] = useState("");
   const [voiceSaving, setVoiceSaving] = useState(false);
   const [voiceError, setVoiceError] = useState("");
+  const [section, setSection] = useState<"session" | "notifications">("session");
+  const [noticeSaving, setNoticeSaving] = useState(false);
+  const [noticeError, setNoticeError] = useState("");
+  const notice = notifications?.preferences ?? defaultNoticePreferences;
 
   useEffect(() => {
     const panel = dialog.current;
@@ -39,6 +49,14 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
     try { await onVoiceToggle(enabled); }
     catch (error) { setVoiceError(dictationError(error, "无法更改麦克风设置。")); }
     finally { setVoiceSaving(false); }
+  }
+
+  async function toggleNotice(key: keyof NoticePreferences, checked: boolean) {
+    setNoticeSaving(true);
+    setNoticeError("");
+    try { await onNotificationChange({ ...notice, [key]: checked }, key === "enabled" && checked); }
+    catch (error) { setNoticeError(error instanceof Error ? error.message : "无法保存提醒设置。"); }
+    finally { setNoticeSaving(false); }
   }
 
   function save(event: FormEvent<HTMLFormElement>) {
@@ -54,10 +72,14 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
   return <dialog ref={dialog} className="api-dialog session-settings" aria-labelledby={id} onClose={onClose}>
     <div className="api-dialog-head">
       <span className="toolmark tm-all" aria-hidden="true"><Settings2 size={16} /></span>
-      <h2 id={id}>会话设置</h2>
-      <button type="button" className="icon-btn" onClick={() => dialog.current?.close()} aria-label="关闭会话设置"><X size={17} /></button>
+      <h2 id={id}>设置</h2>
+      <button type="button" className="icon-btn" onClick={() => dialog.current?.close()} aria-label="关闭设置"><X size={17} /></button>
     </div>
-    <form className="api-form" onSubmit={save}>
+    <div className="settings-sections" role="group" aria-label="设置分类">
+      <button type="button" aria-pressed={section === "session"} onClick={() => setSection("session")}>会话</button>
+      <button type="button" aria-pressed={section === "notifications"} onClick={() => setSection("notifications")}>提醒</button>
+    </div>
+    {section === "session" ? <form className="api-form" onSubmit={save}>
       {dictation && <>
         <label className="session-voice-toggle">
           <Mic size={16} aria-hidden="true" />
@@ -98,6 +120,29 @@ export function SessionSettings({ preferences, voiceInput, voiceStatusError, onV
       <p className="api-note">包括命令和输出，达到上限后保留最新的记录。</p>
       {error && <p className="api-result" role="alert">{error}</p>}
       <div className="api-actions"><button type="submit" className="api-primary">保存设置</button></div>
-    </form>
+    </form> : <div className="api-form notice-settings">
+      <label className="notice-setting-row">
+        <span>启用系统提醒</span>
+        <input type="checkbox" role="switch" checked={notice.enabled} disabled={!notifications?.available || notificationsError || noticeSaving}
+          onChange={event => void toggleNotice("enabled", event.target.checked)} />
+      </label>
+      <fieldset disabled={!notice.enabled || !notifications?.available || notificationsError || noticeSaving} aria-label="提醒类型">
+        <label className="notice-setting-row">
+          <span>提问时提醒</span>
+          <input type="checkbox" role="switch" checked={notice.question} onChange={event => void toggleNotice("question", event.target.checked)} />
+        </label>
+        <label className="notice-setting-row">
+          <span>完成时提醒</span>
+          <input type="checkbox" role="switch" checked={notice.completed} onChange={event => void toggleNotice("completed", event.target.checked)} />
+        </label>
+      </fieldset>
+      <p className="api-note">{notificationsError ? "无法读取提醒设置，请重新打开设置。"
+        : !notifications ? "正在读取提醒设置…"
+        : !notifications.available ? "当前客户端不支持系统通知。"
+        : ANDROID ? "应用在前台时检查提醒。横幅样式可在系统通知设置中调整。"
+        : "缩到托盘后仍会检查提醒。横幅位置由系统通知设置决定。"}</p>
+      {notifications?.permissionBlocked && <p className="api-result" role="alert">系统通知已关闭，请在安卓系统设置中允许通知。</p>}
+      {noticeError && <p className="api-result" role="alert">{noticeError}</p>}
+    </div>}
   </dialog>;
 }

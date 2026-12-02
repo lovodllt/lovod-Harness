@@ -14,6 +14,7 @@ import { SessionSettings } from "./components/SessionSettings";
 import { BYTES_PER_KIB, readSessionPreferences, saveSessionPreferences, sessionIsVisible } from "./sessionPreferences";
 import { buildTaskTree, expandedTasks, filterTaskTree, type TaskBranch } from "./taskTree";
 import { dictation, type DictationStatus } from "./dictation";
+import { readNotifications, saveNotifications, useAndroidNotices, type NotificationStatus } from "./sessionNotifications";
 
 type StatusFilter = "live" | "attention" | "working" | "idle" | "finished" | "all";
 const STATUS_FILTERS: { id: StatusFilter; label: string; match: (s: TaskStatus, unreadFailure: boolean) => boolean }[] = [
@@ -71,6 +72,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [theme, setTheme] = useTheme();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationStatus>();
+  const [notificationsError, setNotificationsError] = useState(false);
   const [voiceInput, setVoiceInput] = useState<DictationStatus>();
   const [voiceStatusError, setVoiceStatusError] = useState(false);
   const [preferences, setPreferences] = useState(readSessionPreferences);
@@ -84,6 +87,26 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [selectedId, setSelectedId] = useState<string | null>(() => new URLSearchParams(location.search).get("task"));
   const [collapsedBranches, setCollapsedBranches] = useState(() => new Set<string>());
   const [viewedFailures, setViewedFailures] = useState(readViewedFailures);
+
+  useAndroidNotices(snap.data?.tasks, notifications);
+
+  useEffect(() => {
+    let current = true;
+    setNotificationsError(false);
+    void readNotifications().then(status => {
+      if (current) setNotifications(status);
+    }).catch(() => { if (current) setNotificationsError(true); });
+    return () => { current = false; };
+  }, [sessionSettingsOpen]);
+
+  useEffect(() => window.lookoutNotices?.onOpen(taskId => {
+    setDevice("all");
+    setTool("all");
+    setStatusFilter("all");
+    setQuery("");
+    setSelectedId(taskId);
+    setMobileDetail(true);
+  }), []);
 
   useEffect(() => {
     let current = true;
@@ -328,6 +351,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       )}
       {settingsOpen && !readOnly && <ApiSettings onClose={() => setSettingsOpen(false)} />}
       {sessionSettingsOpen && <SessionSettings preferences={preferences} voiceInput={voiceInput} voiceStatusError={voiceStatusError}
+        notifications={notifications} notificationsError={notificationsError} onNotificationChange={async (value, requestPermission) =>
+          setNotifications(await saveNotifications(value, requestPermission))}
         onVoiceToggle={setVoiceEnabled} onClose={() => setSessionSettingsOpen(false)} onSave={value => {
         saveSessionPreferences(value);
         setPreferences(value);

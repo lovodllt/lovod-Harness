@@ -62,6 +62,8 @@ export type Task = {
   current?: Step;
   lastMessage?: { text: string; at: number };
   turn?: { startedAt: number; endedAt?: number; index?: number };
+  turnOutcome?: "done" | "failed" | "aborted";
+  questionKey?: string;
   stats: {
     commands: number; commandsFailed: number;
     filesChanged: number; toolCalls: number; subagents: number; searches: number;

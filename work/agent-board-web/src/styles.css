@@ -764,6 +764,16 @@ pre, code { font-family: var(--mono); }
 .related-sessions time { margin-left: auto; white-space: nowrap; color: var(--text-3); font-size: 11px; }
 .related-sessions button > svg { flex: none; color: var(--text-3); }
 .session-settings .api-note { margin-top: -5px; }
+.settings-sections { display: flex; gap: 5px; padding: 6px; margin: 12px 18px 0; background: var(--sunken); border-radius: 9px; }
+.settings-sections button { flex: 1; min-height: 34px; border: 1px solid transparent; border-radius: 6px; text-align: center; color: var(--text-2); }
+.settings-sections button[aria-pressed="true"] { background: var(--panel); border-color: var(--line); color: var(--text); font-weight: 650; }
+.notice-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; cursor: pointer; }
+.notice-setting-row input { flex: none; width: 18px; height: 18px; accent-color: var(--accent); }
+.notice-settings > .notice-setting-row { font-weight: 650; }
+.notice-settings fieldset { margin: 0; padding: 0 12px; min-width: 0; border: 1px solid var(--line); border-radius: 9px; }
+.notice-settings fieldset:disabled { opacity: .65; }
+.notice-settings fieldset .notice-setting-row + .notice-setting-row { border-top: 1px solid var(--line); }
+.notice-settings .api-note { margin-top: 0; }
 .session-voice-toggle { display: flex; align-items: center; gap: 8px; }
 .session-voice-toggle input { margin-inline-start: auto; }
 .chat-earlier { padding: 11px 14px; text-align: center; }
@@ -828,7 +838,28 @@ pre, code { font-family: var(--mono); }
   .filters { overflow-x: auto; }
   .filters button { white-space: nowrap; }
   .task-device { max-width: 107px; }
-  .app-android .topbar { grid-template-columns: minmax(0, 1fr) auto auto auto; }
-  .app-android .topbar .connection-entry { grid-area: 1 / 3; width: 37px; height: 37px; }
+  .app-android .topbar { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 5px 6px; }
+  .app-android .topbar .brand span { overflow: hidden; text-overflow: ellipsis; }
+  .app-android .topbar .brand svg { flex: none; }
+  .app-android .topbar .sync-top-entry strong { display: none; }
+  .app-android .sidebar .session-settings-entry { position: sticky; right: 0; z-index: 1; min-width: 44px; background: var(--panel); }
+  .app-android .topbar .connection-entry { grid-area: 1 / 3; }
   .app-android .topbar .icon-btn.lg { grid-area: 1 / 4; }
+  .app-android .topbar :is(.connection-entry, .icon-btn.lg), .app-android .api-dialog-head .icon-btn,
+  .app-android .chat-window :is(.chat-close, .chat-attach, .chat-send) { width: 44px; height: 44px; }
+  .app-android .topbar .sync-top-entry, .app-android .search, .app-android .mobile-back,
+  .app-android .settings-sections button, .app-android .session-settings :is(.api-field input, .api-field select, .api-primary) { min-height: 44px; }
+  .app-android :is(.search input, .chat-composer textarea, .chat-question-input) { font-size: 16px; }
+  .app-android { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  .app-android .chat-window, .app-android .session-settings {
+    inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    width: auto; height: auto; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0;
+  }
+  .app-android .session-settings[open] { display: flex; flex-direction: column; overflow: hidden; }
+  .app-android .session-settings > :is(.api-dialog-head, .settings-sections) { flex: none; }
+  .app-android .session-settings .api-form { overflow-y: auto; overscroll-behavior: contain; }
+  .app-android .chat-header { padding-block: 4px; }
+  .app-android .chat-scroll { padding: 14px 10px 20px; }
+  .app-android .chat-composer-actions { flex-wrap: wrap; gap: 4px; }
+  .app-android .chat-control select { max-width: min(150px, 26vw); min-height: 44px; }
 }

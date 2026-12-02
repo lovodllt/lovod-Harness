@@ -105,9 +105,9 @@ export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessi
         </span>
         <ChevronRight size={13} className="api-chevron" aria-hidden="true" />
       </button>}
-      <button type="button" className="tool-item api-entry session-settings-entry" aria-label="会话设置" aria-haspopup="dialog" onClick={onSessionSettings}>
+      <button type="button" className="tool-item api-entry session-settings-entry" aria-label="设置" aria-haspopup="dialog" onClick={onSessionSettings}>
         <span className="toolmark tm-all"><Settings2 size={15} /></span>
-        <span className="tool-body"><span className="tool-name">会话设置</span></span>
+        <span className="tool-body"><span className="tool-name">设置</span></span>
         <ChevronRight size={13} className="api-chevron" aria-hidden="true" />
       </button>
       <div className="legend">
