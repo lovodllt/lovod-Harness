@@ -1,4 +1,5 @@
 import type { Session } from '../agent-lookout/src/core/sessions/session.ts';
+import type { AsyncPrompt } from './asyncQuestions.ts';
 
 export type BoardSession = Session & { attachedTo?: string };
 export type ToolId = 'codex' | 'claude' | 'gemini' | 'dsh';
@@ -28,6 +29,7 @@ export type Activity = {
   conversation?: ConversationEntry[];
   conversationClipped?: boolean;
   messageEvidence?: MessageEvidence[];
+  asyncQuestions?: AsyncPrompt[];
   depth: 'full' | 'partial' | 'session-only'; truncated: boolean;
 };
 export type Task = Pick<Activity, 'goal' | 'plan' | 'current' | 'lastMessage' | 'turn' | 'stats' | 'files' | 'tokens' | 'depth'> & {

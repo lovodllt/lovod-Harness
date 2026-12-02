@@ -5,13 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { actionRefusalFor, refusalFor } from '../agent-lookout/src/collector/handler.ts';
 import { createApiSettings, SettingsError } from './apiSettings.ts';
+import { asyncAnswerId, encodeAsyncAnswer, type AsyncPrompt } from './asyncQuestions.ts';
 import { answerCodexQuestion, codexControls, codexQueue, CodexControlError, switchCodexModel } from './codexControls.ts';
 import { decodeImage, IMAGE_DATA_URL_LIMIT } from './conversationImages.ts';
 import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
 import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
 import { parseTimelineBytes } from './timelineBudget.ts';
-import type { Activity, Snapshot } from './types.ts';
+import type { Activity, Snapshot, Task } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
 const port = process.env.BOARD_PORT ?? '4780';
@@ -93,7 +94,7 @@ async function apiSettings(request: IncomingMessage, response: ServerResponse, o
   json(response, 200, result.view);
 }
 
-async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image', id: string, options: {
+async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image' | 'questions', id: string, options: {
   limit?: number; maxBytes?: number; before?: string; message?: string; index?: number;
 }) {
   await initial;
@@ -106,6 +107,23 @@ async function collectedDetail(kind: 'timeline' | 'conversation' | 'chat-image',
     pending.set(key, value => { clearTimeout(timer); pending.delete(key); done(value); });
     collector.postMessage({ kind, serial: key, id, ...options });
   });
+}
+
+async function answerAsyncQuestion(task: Task, questionId: string, answers: unknown) {
+  if (task.tool !== 'codex' || !['CLI', '桌面端'].includes(task.surface)) throw new SessionMessageError('当前会话仅支持查看。', 409);
+  const detail = await collectedDetail('questions', task.id, {});
+  if (detail.status !== 200) throw new SessionMessageError('暂时无法读取待回答的问题。', detail.status);
+  const prompt = (detail.body as AsyncPrompt[]).find(item => item.id === questionId);
+  if (!prompt) throw new SessionMessageError('这个问题已处理或当前回合已结束。', 409);
+  const text = encodeAsyncAnswer(prompt, answers);
+  if (!text) throw new SessionMessageError('请为每个问题选择或填写有效答案。', 400);
+  const controls = await codexControls(task);
+  const expectedTurnId = controls?.steerTurnId === prompt.turnId ? prompt.turnId : undefined;
+  const receipt = await messages.submit(task, {
+    requestId: asyncAnswerId(task.id, prompt.id), text, mode: expectedTurnId ? 'steer' : 'queue', expectedTurnId,
+  });
+  if (receipt.state === 'rejected') throw new SessionMessageError(receipt.detail ?? 'Codex 未接受回答。', 409);
+  return { confirmed: false, queued: receipt.state === 'queued' };
 }
 
 async function taskMessages(request: IncomingMessage, response: ServerResponse, id: string, url: URL) {
@@ -130,7 +148,10 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
     const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown } | null;
-    const result = action?.type === 'answer' ? await answerCodexQuestion(task, action)
+    const result = action?.type === 'answer'
+      ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
+        ? await answerAsyncQuestion(task, action.questionId, action.answers)
+        : await answerCodexQuestion(task, action)
       : action?.type === 'model' ? await switchCodexModel(task, action.model)
         : await messages.submit(task, body);
     json(response, 200, result);
@@ -149,14 +170,25 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     before ? undefined : codexControls(task), before ? undefined : codexQueue(task),
   ]);
   if (before && detail.status !== 200) { json(response, detail.status, detail.body); return; }
-  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'> & { previousCursor?: string } : undefined;
+  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions'> & { previousCursor?: string } : undefined;
   const result = before ? { messages: [] } : await messages.list(task, data, queue);
+  const asyncPrompts = !before && ['CLI', '桌面端'].includes(task.surface) ? data?.asyncQuestions?.flatMap(prompt => {
+    const live = Boolean(prompt.turnId && controls?.steerTurnId === prompt.turnId);
+    if (!live && (!('mode' in result) || !result.mode)) return [];
+    const receipt = result.messages.find(item => item.id === asyncAnswerId(task.id, prompt.id));
+    const state = receipt?.state;
+    return [{
+      id: prompt.id, delivery: live ? 'live' : 'queue',
+      questions: prompt.questions.map(({ options, ...question }) => ({ ...question, options: options.map(({ label }) => ({ label })) })),
+      submission: state === 'queued' ? 'queued' : state === 'sending' || state === 'steered' || state === 'unconfirmed' ? 'pending' : undefined,
+    }];
+  }) : undefined;
   const imagePath = '/api/v2/tasks/' + encodeURIComponent(id) + '/chat-image';
   const conversation = data?.conversation?.map(entry => ({
     ...entry,
     images: entry.images?.map((image, index) => image ? imagePath + '?' + new URLSearchParams({ message: entry.id, index: String(index) }) : null),
   }));
-  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, controls });
+  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, controls, asyncPrompts });
 }
 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {

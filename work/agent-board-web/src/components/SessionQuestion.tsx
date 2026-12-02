@@ -6,8 +6,10 @@ import type { CodexPrompt, CodexQuestionAnswer } from "../types";
 export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: CodexPrompt }) {
   const namespace = useId();
   const [answers, setAnswers] = useState(() => new Map<string, CodexQuestionAnswer>());
-  const [state, setState] = useState<"idle" | "sending" | "sent" | "unconfirmed">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "sent" | "queued" | "unconfirmed">("idle");
   const [error, setError] = useState("");
+  const submission = state === "idle" && prompt.submission
+    ? prompt.submission === "queued" ? "queued" : "unconfirmed" : state;
   const canSubmit = prompt.questions.every(question => {
     const value = answers.get(question.id);
     return value?.option !== undefined || !!value?.text?.trim();
@@ -18,13 +20,13 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!canSubmit || state !== "idle") return;
+    if (!canSubmit || submission !== "idle") return;
     setState("sending");
     setError("");
     try {
       const result = await answerSessionQuestion(taskId, prompt.id, Object.fromEntries(answers));
       setAnswers(new Map());
-      setState(result.confirmed ? "sent" : "unconfirmed");
+      setState(result.confirmed ? "sent" : result.queued ? "queued" : "unconfirmed");
     } catch (err) {
       setState("idle");
       setError(err instanceof Error ? err.message : "无法发送回答。");
@@ -38,7 +40,7 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
         const name = `${namespace}-${index}`;
         const choice = answers.get(question.id);
         const freeText = !question.options.length || (question.other && choice?.text !== undefined);
-        return <fieldset key={question.id} disabled={state !== "idle"}>
+        return <fieldset key={question.id} disabled={submission !== "idle"}>
           <legend>{question.header || question.text}</legend>
           {question.header && question.header !== question.text && <p>{question.text}</p>}
           {question.options.map((option, optionIndex) => <label className="chat-question-option" key={optionIndex}>
@@ -57,9 +59,10 @@ export function SessionQuestion({ taskId, prompt }: { taskId: string; prompt: Co
     </div>
     <div className="chat-question-actions">
       {error && <p className="chat-error" role="alert">{error}</p>}
-      {state === "unconfirmed" && <p className="chat-hint" role="status">答案已发送，等待 GPT 确认。</p>}
-      <button type="submit" className="chat-send" disabled={!canSubmit || state !== "idle"}>
-        {state === "sent" ? "已回答" : state === "sending" ? "发送中…" : "提交回答"}
+      {submission === "unconfirmed" && <p className="chat-hint" role="status">等待 GPT 确认回答。</p>}
+      {submission === "idle" && prompt.delivery === "queue" && <p className="chat-hint">回答会进入原会话的发送队列。</p>}
+      <button type="submit" className="chat-send" disabled={!canSubmit || submission !== "idle"}>
+        {submission === "sent" ? "已回答" : submission === "sending" ? "发送中…" : submission === "queued" ? "回答已排队" : "提交回答"}
       </button>
     </div>
   </form>;

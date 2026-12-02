@@ -106,7 +106,9 @@ export type ConversationEntry = {
 export type CodexQuestion = {
   id: string; header?: string; text: string; options: { label: string; description?: string }[]; other: boolean; secret: boolean;
 };
-export type CodexPrompt = { id: string; questions: CodexQuestion[] };
+export type CodexPrompt = {
+  id: string; questions: CodexQuestion[]; delivery?: "live" | "queue"; submission?: "queued" | "pending";
+};
 export type CodexQuestionAnswer = { option?: number; text?: string };
 export type CodexSessionControls = {
   model?: string;
@@ -119,5 +121,6 @@ export type CodexSessionControls = {
 };
 export type SessionMessages = {
   mode?: MessageMode; canDraft?: boolean; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
-  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; canAttachFiles?: boolean; controls?: CodexSessionControls;
+  conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; canAttachFiles?: boolean;
+  controls?: CodexSessionControls; asyncPrompts?: CodexPrompt[];
 };

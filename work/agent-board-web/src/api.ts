@@ -143,7 +143,7 @@ export const sendSessionMessage = (id: string, body: {
 }) => postSessionAction<SessionMessage>(id, body);
 
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
-  postSessionAction<{ confirmed: boolean }>(id, { type: "answer", questionId, answers });
+  postSessionAction<{ confirmed: boolean; queued?: boolean }>(id, { type: "answer", questionId, answers });
 
 export const selectSessionModel = (id: string, model: string) =>
   postSessionAction<{ model: string }>(id, { type: "model", model });

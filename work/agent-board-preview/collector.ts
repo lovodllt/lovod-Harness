@@ -133,11 +133,17 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
         conversation: page.conversation.map(entry => ({ ...entry, images: entry.images?.map(image => image ? 'present' : null) })),
         previousCursor: page.previousCursor,
         conversationClipped: parsed.conversationClipped === true && !page.previousCursor,
+        asyncQuestions: before ? undefined : parsed.asyncQuestions,
         inputs: parsed.messageEvidence ?? [],
         turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
           ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
           : []),
-      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped'> & { previousCursor?: string });
+      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions'> & { previousCursor?: string });
+      return;
+    }
+    if (kind === 'questions') {
+      const parsed = await logs.read(session);
+      send(200, parsed.asyncQuestions ?? []);
       return;
     }
     const parsed = await logs.read(session);

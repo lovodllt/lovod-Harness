@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseAntigravity, parseClaude, parseCodex, parseDsh, parseGeminiCli, rulesHeadline } from './activities.ts';
+import { asyncAnswerId, encodeAsyncAnswer, readAsyncReplies } from './asyncQuestions.ts';
 import { describeCommand, describeTool, outputTail } from './traceFields.ts';
 
 const epoch = 1796000000000;
@@ -66,12 +67,12 @@ test('an accepted Codex async question waits for its matching user replies', () 
     codex(0, { type: 'task_started', turn_id: 'turn-q' }),
     codex(1, {
       type: 'function_call', name: 'request_user_input_async', call_id: callId,
-      arguments: JSON.stringify({ questions: [{ title: '状态是否更新？' }, { title: '黄色角标是否出现？' }] }),
+      arguments: JSON.stringify({ questions: [{ title: '状态是否更新？' }, { title: '黄色角标是否出现？', options: ['出现了', '还没出现'] }] }),
     }, 'response_item'),
   ];
   const accepted = codex(2, { type: 'function_call_output', call_id: callId, output: '{"accepted":true}' }, 'response_item');
   function reply(offset: number, request: string, index: number) {
-    const replies = [{ questionItemId: JSON.stringify(['request_user_input_async', request, index]), answer: '已看到' }];
+    const replies = [{ questionItemId: JSON.stringify(['request_user_input_async', request, index]), question: '测试问题', answer: '已看到' }];
     return codex(offset, {
       type: 'message', role: 'user',
       content: [{ type: 'input_text', text: `<send_user_message_question_reply>\n${JSON.stringify(replies)}\n</send_user_message_question_reply>` }],
@@ -80,9 +81,22 @@ test('an accepted Codex async question waits for its matching user replies', () 
   const pending = parseCodex(jsonl([...started, accepted, reply(3, 'other-call', 1), reply(4, callId, 0)]));
   assert.deepEqual(pending.waiting, { reason: 'question', text: '状态是否更新？；黄色角标是否出现？' });
   assert.equal(pending.steps.find(step => step.kind === 'approval')?.state, 'running');
+  const [prompt] = pending.asyncQuestions ?? [];
+  assert.ok(prompt);
+  assert.equal(prompt.turnId, 'turn-q');
+  assert.equal(prompt.questions.length, 1);
+  const [unanswered] = prompt.questions;
+  assert.equal(unanswered.text, '黄色角标是否出现？');
+  assert.equal(encodeAsyncAnswer(prompt, { [unanswered.id]: { option: 8 } }), undefined);
+  const encoded = encodeAsyncAnswer(prompt, { [unanswered.id]: { option: 0 } });
+  assert.ok(encoded);
+  assert.deepEqual(readAsyncReplies(encoded), [{ id: unanswered.id, callId, question: unanswered.text, answer: '出现了' }]);
+  assert.notEqual(asyncAnswerId('task-on-linux', prompt.id), asyncAnswerId('task-on-windows', prompt.id));
 
   const answered = parseCodex(jsonl([...started, accepted, reply(3, callId, 0), reply(4, callId, 1)]));
   assert.equal(answered.waiting, undefined);
+  assert.equal(answered.asyncQuestions, undefined);
+  assert.equal(answered.conversation?.at(-1)?.text, '测试问题\n已看到');
   const question = answered.steps.find(step => step.kind === 'approval');
   assert.equal(question?.state, 'done');
   assert.equal(question?.detail, '已回答');

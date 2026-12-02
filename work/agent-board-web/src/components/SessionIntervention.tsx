@@ -195,7 +195,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const visible = userStart < 0 ? [] : ordered.slice(userStart);
   const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
   const controls = history.data?.controls;
-  const prompt = controls?.prompts[0];
+  const prompt = controls?.prompts[0] ?? history.data?.asyncPrompts?.[0];
   const waitingForQuestion = !!prompt || !!controls?.waitingOnQuestion || task.waiting?.reason === "question";
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
   const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);

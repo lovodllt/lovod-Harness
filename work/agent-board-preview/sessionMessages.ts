@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { antigravityAvailable, antigravityConversation, antigravityWorkspace, startAntigravityMessage } from './antigravitySend.ts';
+import { asyncReplyText, readAsyncReplies } from './asyncQuestions.ts';
 import { MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES } from './attachmentPolicy.ts';
 import { splitChatAttachments } from './chatAttachments.ts';
 import { queuedMessageDigest, sendNativeCodexMessage, type NativeQueuedMessage } from './codexControls.ts';
@@ -327,7 +328,8 @@ export function createSessionMessages(
     const cap = await capability(task);
     const sendMode = body.mode === 'steer' ? 'steer' : cap.mode;
     if (!sendMode) throw new SessionMessageError(cap.reason, 409);
-    const preview = splitChatAttachments(body.text);
+    const replies = readAsyncReplies(body.text);
+    const preview = replies.length ? { text: asyncReplyText(replies), files: [] } : splitChatAttachments(body.text);
     const receiptFiles = [...body.files, ...preview.files].map(({ name }) => ({ name }));
     const previewMeta = receiptFiles.length || body.images.length
       ? JSON.stringify({ files: receiptFiles, imageCount: body.images.length })
