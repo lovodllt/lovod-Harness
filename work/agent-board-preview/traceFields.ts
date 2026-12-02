@@ -196,7 +196,7 @@ export function describeTool(name: string, payload: unknown): Action {
   if (/update_plan|todo_write|update_steps|todowrite|write_todos/.test(normal)) return { kind: 'plan', title: '更新任务计划' };
   if (/request_user_input|ask_question|ask_user_question|askuserquestion|request_approval|permission_request/.test(normal)) {
     const reason = /approval|permission/.test(normal) ? 'permission' : 'question';
-    const text = display(arr(args.questions).map(question => typeof question === 'string' ? question : question.question ?? question.header ?? '').filter(Boolean).join('；') || args.question || args.reason || (command ? describeCommand(command).title : undefined), 240);
+    const text = display(arr(args.questions).map(question => typeof question === 'string' ? question : question?.question ?? question?.title ?? question?.header ?? '').filter(Boolean).join('；') || args.question || args.reason || (command ? describeCommand(command).title : undefined), 240);
     return { kind: 'approval', title: `${reason === 'question' ? '等你回答' : '等你批准'}${text ? '：' + text : ''}`, waiting: { reason, text } };
   }
   const subject = display(args.title ?? args.toolSummary ?? args.description ?? args.name ?? args.url ?? args.target ?? args.Action ?? args.task, 95);

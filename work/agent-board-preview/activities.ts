@@ -304,6 +304,23 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
     if (board.turnId && messageId) inputEvidence.push({ digest: messageDigest(text, images.filter((image): image is string => image !== null)), at, turnId: board.turnId, messageId, clientId });
   }
   const calls = new Map<string, { id: string; names: string[]; children: string[]; native: Set<string>; orderedResults: boolean }>();
+  const asyncQuestions = new Map<string, Set<number>>();
+  function recordQuestionReplies(text: string, at: number) {
+    const body = /^\s*<send_user_message_question_reply>\s*([\s\S]*?)\s*<\/send_user_message_question_reply>\s*$/.exec(text)?.[1];
+    if (!body || !asyncQuestions.size) return;
+    let replies: unknown;
+    try { replies = JSON.parse(body); } catch { return; }
+    for (const reply of arr(replies)) {
+      if (typeof reply?.questionItemId !== 'string' || typeof reply.answer !== 'string') continue;
+      let key: unknown;
+      try { key = JSON.parse(reply.questionItemId); } catch { continue; }
+      if (!Array.isArray(key) || key[0] !== 'request_user_input_async' || typeof key[1] !== 'string' || !Number.isInteger(key[2])) continue;
+      const outstanding = asyncQuestions.get(key[1]);
+      if (!outstanding?.delete(key[2]) || outstanding.size) continue;
+      asyncQuestions.delete(key[1]);
+      board.finish(`call:${key[1]}`, at, {}, { ordered: true });
+    }
+  }
   const nativeIds = new Map<string, string>();
   let textTurn: string | undefined;
   let turnTokens = { input_tokens: 0, output_tokens: 0 };
@@ -439,6 +456,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
         : payload.content;
       const text = content(blocks);
       const images = imageBlocks(blocks);
+      if (isUser) recordQuestionReplies(text, at);
       if (isUser && !markers && (stripContext(text) || images.length)) board.start(`inferred:${originalId}`, at, undefined, false);
       if (isUser) userMessage(`message:${originalId}`, at, text, images, undefined, undefined, fileBlocks(blocks));
       else board.message(`message:${originalId}`, 'message', at, text, images, { phase: assistantPhase(payload.phase) });
@@ -451,6 +469,9 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
       const args = argsOf(value);
       if (/update_plan/.test(name)) { board.updatePlan(`plan:${originalId}`, at, args.plan, args.explanation); continue; }
       const id = `call:${originalId}`;
+      if (name === 'request_user_input_async' && Array.isArray(args.questions) && args.questions.length) {
+        asyncQuestions.set(originalId, new Set(args.questions.map((_: unknown, index: number) => index)));
+      }
       const script = name === 'exec' ? (typeof payload.input === 'string' ? payload.input : args.code ?? args.input) : undefined;
       const children: string[] = [];
       const actions = typeof script === 'string' ? scriptActions(script) : [];
@@ -466,6 +487,13 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
     if (kind === 'function_call_output' || kind === 'custom_tool_call_output') {
       const record = calls.get(originalId);
       const id = record?.id ?? `call:${originalId}`;
+      if (record?.names.includes('request_user_input_async')) {
+        // This receipt confirms delivery to the client. The answer arrives in a later user message.
+        if (argsOf(payload.output).accepted === true) continue;
+        asyncQuestions.delete(originalId);
+        board.finish(id, at, { isError: true, output: payload.output }, { ordered: true });
+        continue;
+      }
       if (record?.children.length) {
         const settled = record.orderedResults ? arr(payload.output).map(block => argsOf(block?.text)).filter(block => block.status === 'fulfilled' || block.status === 'rejected') : [];
         for (const [index, child] of record.children.entries()) {
