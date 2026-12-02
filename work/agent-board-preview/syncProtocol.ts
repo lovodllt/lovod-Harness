@@ -1,4 +1,5 @@
-import { newStats, type Snapshot, type Task, type TaskStatus, type ToolId } from './types.ts';
+import { newStats, type Snapshot, type Task, type TaskStatus, type ToolId, type ToolQuotas } from './types.ts';
+import { compactQuotas } from './quotaSnapshot.ts';
 
 export const DEFAULT_BOARD_ORIGIN = 'http://127.0.0.1:4780';
 export const SYNC_SOCKET_PATH = '/api/sync/agent';
@@ -10,7 +11,7 @@ export const TASK_STATUSES: TaskStatus[] = ['needs-you', 'working', 'failed', 'i
 const tools = new Set<ToolId>(['codex', 'claude', 'gemini', 'dsh']);
 const label = (value: unknown, length = 240) => typeof value === 'string' ? value.slice(0, length) : undefined;
 
-export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number };
+export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; lastSeen?: number; quotas?: ToolQuotas };
 export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string };
 export type BoardReply = { status: number; type: string; body: string };
 
@@ -111,5 +112,6 @@ export function compactSnapshot(raw: unknown): Snapshot {
       counts: tool.counts,
     })),
     tasks,
+    quotas: compactQuotas(source.quotas),
   };
 }

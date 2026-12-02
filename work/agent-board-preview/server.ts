@@ -12,7 +12,10 @@ import { CONVERSATION_PAGE_USERS } from './conversationHistory.ts';
 import { CONVERSATION_USER_LIMIT } from './activities.ts';
 import { createSessionMessages, SessionMessageError, type MessageEvents } from './sessionMessages.ts';
 import { parseTimelineBytes } from './timelineBudget.ts';
-import type { Activity, Snapshot, Task } from './types.ts';
+import { readCodexQuota } from './codexQuota.ts';
+import { readStatuslineQuotas } from './statuslineQuota.ts';
+import { compactQuotas } from './quotaSnapshot.ts';
+import type { Activity, Snapshot, SubscriptionQuota, Task, ToolQuotas } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
 const port = process.env.BOARD_PORT ?? '4780';
@@ -29,14 +32,46 @@ const messages = createSessionMessages();
 const settingsPath = '/api/v2/settings/summarizer';
 let snapshot: Snapshot | undefined;
 let snapshotJson: string | undefined;
+let codexQuota: SubscriptionQuota | undefined;
+let nextCodexCheck = 0;
+let quotas: ToolQuotas | undefined;
+let readingQuotas = false;
 let ready: () => void;
 const initial = new Promise<void>(done => { ready = done; });
 let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
+
+function publishSnapshot() {
+  if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, quotas: compactQuotas(quotas) });
+}
+
+async function refreshQuotas() {
+  if (readingQuotas) return;
+  readingQuotas = true;
+  try {
+    async function checkCodex() {
+      if (Date.now() < nextCodexCheck) return codexQuota;
+      nextCodexCheck = Date.now() + 60_000;
+      codexQuota = await readCodexQuota().catch(() => undefined);
+      return codexQuota;
+    }
+    const [codex, statusline] = await Promise.all([
+      checkCodex(), readStatuslineQuotas().catch(() => undefined),
+    ]);
+    quotas = { ...statusline, codex };
+    publishSnapshot();
+  } finally {
+    readingQuotas = false;
+  }
+}
+
+void refreshQuotas();
+setInterval(() => void refreshQuotas(), 5000).unref();
+
 collector.on('message', ({ kind, body, serial, status }) => {
   if (kind === 'snapshot') {
     snapshot = body;
-    snapshotJson = JSON.stringify(body);
+    publishSnapshot();
     ready();
     void messages.dispatchReady(body.tasks).catch(() => console.error('Could not process the Antigravity message queue'));
   }

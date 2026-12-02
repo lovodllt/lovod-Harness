@@ -31,6 +31,23 @@ test('sync omits missing token statistics and ignores invalid counters', () => {
   assert.deepEqual(tasks[2].tokens, { input: undefined, output: 0, contextPct: 0 });
 });
 
+test('sync carries only recognized and unexpired subscription quota fields', () => {
+  const now = Date.now();
+  const result = compactSnapshot({
+    tools: [], tasks: [],
+    quotas: {
+      codex: { updatedAt: now, weekly: { remainingPct: 0, resetsAt: now + 60_000, raw: 'private' } },
+      gemini: { updatedAt: now, weekly: { remainingPct: 90, resetsAt: now - 10 }, fiveHour: { remainingPct: 101 } },
+      claude: { updatedAt: now + 600_000, weekly: { remainingPct: 50 } },
+      dsh: { updatedAt: now, weekly: { remainingPct: 50 }, balance: 'private' },
+    },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.quotas)), {
+    codex: { updatedAt: now, weekly: { remainingPct: 0, resetsAt: now + 60_000 } },
+  });
+  assert.equal(compactSnapshot({ tools: [], tasks: [] }).quotas, undefined);
+});
+
 test('a sync connector accepts only explicit local task routes', async () => {
   assert.deepEqual(taskRoute('/api/v2/tasks/codex%3Aone/messages'), { id: 'codex:one', detail: 'messages', search: '' });
   assert.equal(taskRoute('//outside.example/api/v2/tasks/codex%3Aone/messages'), undefined);

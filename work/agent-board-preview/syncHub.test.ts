@@ -20,12 +20,14 @@ async function listen(server: ReturnType<typeof createServer>) {
 
 test('the read-only listener exposes task data and blocks controls, pairing and WebSockets', { timeout: 15_000 }, async () => {
   const task = { id: 'codex:test', tool: 'codex', title: 'Test task', status: 'working', updatedAt: Date.now() };
+  const localQuota = { updatedAt: Date.now(), weekly: { remainingPct: 70 } };
+  const remoteQuota = { updatedAt: Date.now(), fiveHour: { remainingPct: 25 } };
   const conversation = [{ role: 'user', text: 'Test message' }];
   const board = createServer((request, response) => {
     if (request.url === '/') { response.end('lovod-lookout'); return; }
     response.setHeader('Content-Type', 'application/json');
     const body = request.url === '/api/v2/snapshot'
-      ? { tasks: [task], tools: [], summarizer: { mode: 'rules' } }
+      ? { tasks: [task], tools: [], summarizer: { mode: 'rules' }, quotas: { codex: localQuota } }
       : request.url?.endsWith('/messages') ? { conversation, messages: [{ text: 'Queued text' }], mode: 'queue', controls: {} }
       : { steps: [{ title: 'Test step' }] };
     response.end(JSON.stringify(body));
@@ -74,6 +76,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     }
     assert.equal(snapshot?.readOnly, true, stderr);
     assert.equal(snapshot?.tasks[0]?.id, 'local|codex:test', stderr);
+    assert.deepEqual(snapshot?.quotas, { codex: localQuota });
     const taskPath = '/api/v2/tasks/' + encodeURIComponent(snapshot.tasks[0].id);
     assert.equal(await (await request(view, '/')).text(), 'lovod-lookout');
     assert.deepEqual((await (await request(view, taskPath + '/timeline')).json()).steps, [{ title: 'Test step' }]);
@@ -119,13 +122,20 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
         body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false })).toString('base64'),
       } }));
     });
-    remote.send(JSON.stringify({ type: 'snapshot', snapshot: { tasks: [task], tools: [], summarizer: { mode: 'rules' } } }));
+    remote.send(JSON.stringify({ type: 'snapshot', snapshot: {
+      tasks: [task], tools: [], summarizer: { mode: 'rules' }, quotas: { codex: remoteQuota, gemini: remoteQuota },
+    } }));
     const remoteId = registeredId + '|' + task.id;
+    let synced;
     for (let attempt = 0; attempt < 20; attempt++) {
-      const data = await (await request(hub, '/api/v2/snapshot')).json();
-      if (data.tasks.some((entry: { id: string }) => entry.id === remoteId)) break;
+      synced = await (await request(hub, '/api/v2/snapshot')).json();
+      if (synced.tasks.some((entry: { id: string }) => entry.id === remoteId)) break;
       await delay(30);
     }
+    assert.deepEqual(synced?.quotas, { codex: localQuota, gemini: remoteQuota });
+    assert.deepEqual(synced?.devices.find((device: { id: string }) => device.id === registeredId)?.quotas, {
+      codex: remoteQuota, gemini: remoteQuota,
+    });
     const limited = await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline?maxBytes=16384');
     assert.equal(limited.status, 200);
     const result = await limited.json();

@@ -39,8 +39,9 @@ function combine(snapshot, connection, synced) {
   const device = remote?.devices.find(item => item.id === connection.id)
     ?? { id: connection.id, name: hostname(), local: false };
   const devices = [...(remote?.devices.filter(item => item.id !== device.id) ?? []).map(item => ({
-    ...item, online: online && item.online,
-  })), { ...device, online: true }];
+    ...item, online: online && item.online, quotas: online && item.online ? item.quotas : undefined,
+  })), { ...device, online: true, quotas: snapshot.quotas }];
+  const quotas = Object.assign({}, ...devices.map(item => item.quotas));
   const tasks = [
     ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true })),
     ...(remote?.tasks.filter(task => task.deviceId !== device.id) ?? []).map(task => ({
@@ -52,7 +53,8 @@ function combine(snapshot, connection, synced) {
     const local = tools.get(tool.id);
     tools.set(tool.id, local ? { ...local, surfaces: [...new Set([...local.surfaces, ...tool.surfaces])] } : tool);
   }
-  return { ...snapshot, devices, tasks, tools: [...tools.values()], syncStatus: synced.status };
+  return { ...snapshot, devices, tasks, tools: [...tools.values()],
+    quotas: Object.keys(quotas).length ? quotas : undefined, syncStatus: synced.status };
 }
 
 export async function openDesktopBoard(collector, paired, request = fetch, { hub, frontend } = {}) {

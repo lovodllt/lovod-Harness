@@ -14,7 +14,8 @@ import {
   type BoardReply, type BoardRequest, type DeviceStatus,
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
-import type { Snapshot, Step } from './types.ts';
+import { compactQuotas } from './quotaSnapshot.ts';
+import type { Snapshot, Step, ToolQuotas } from './types.ts';
 
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
@@ -124,7 +125,10 @@ function mutation(request: IncomingMessage, incoming: string, header: string, ex
 }
 
 function aggregate() {
-  const devices = deviceList();
+  const devices = deviceList().map(device => ({
+    ...device, quotas: device.online ? compactQuotas(observed.get(device.id)?.snapshot.quotas) : undefined,
+  }));
+  const quotas = devices.reduceRight<ToolQuotas>((merged, device) => Object.assign(merged, device.quotas), {});
   const tools = new Map<string, Snapshot['tools'][number]>();
   const tasks = devices.flatMap(device => {
     const snapshot = observed.get(device.id)?.snapshot;
@@ -147,6 +151,7 @@ function aggregate() {
   }
   return {
     generatedAt: Date.now(), devices, tasks, tools: [...tools.values()],
+    quotas: Object.keys(quotas).length ? quotas : undefined,
     summarizer: observed.get('local')?.snapshot.summarizer ?? { mode: 'rules' },
   };
 }

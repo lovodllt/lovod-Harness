@@ -30,16 +30,20 @@ test('desktop shows local tasks while connecting and combines them with each rem
   const collector = 'http://127.0.0.1:4780';
   const paired = { id: 'pc', origin: 'https://lookout.example' };
   const calls = [];
+  let now = Date.now();
+  const localQuota = { updatedAt: now, weekly: { remainingPct: 61 } };
+  const remoteQuota = { updatedAt: now, fiveHour: { remainingPct: 35 } };
   const local = {
     tasks: [{ id: 'codex:live', title: 'Local title' }],
     tools: [{ id: 'codex', surfaces: ['CLI'] }],
+    quotas: { codex: localQuota },
   };
   const remote = {
-    devices: [{ id: 'local', name: 'Linux', online: true }, { id: 'pc', name: 'Windows', online: true }],
+    devices: [{ id: 'local', name: 'Linux', online: true, quotas: { codex: remoteQuota, gemini: remoteQuota } },
+      { id: 'pc', name: 'Windows', online: true, quotas: { claude: remoteQuota } }],
     tasks: [{ id: 'local|codex:other', deviceId: 'local', deviceName: 'Linux' }, { id: 'pc|codex:live', deviceId: 'pc', title: 'Old title' }],
     tools: [{ id: 'codex', surfaces: ['桌面端'] }, { id: 'gemini', surfaces: ['CLI'] }],
   };
-  let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   let settle;
   let remoteSnapshot = new Promise(resolve => { settle = resolve; });
@@ -69,6 +73,8 @@ test('desktop shows local tasks while connecting and combines them with each rem
   assert.deepEqual(combined.tasks.map(task => task.id), ['codex:live', 'local|codex:other']);
   assert.deepEqual(combined.tasks.map(task => task.deviceName), ['Windows', 'Linux']);
   assert.deepEqual(combined.tools[0].surfaces, ['CLI', '桌面端']);
+  assert.deepEqual(combined.quotas, { codex: localQuota, gemini: remoteQuota });
+  assert.deepEqual(combined.devices.at(-1).quotas, { codex: localQuota });
 
   const localTimeline = '/api/v2/tasks/codex%3Alive/timeline';
   const remoteMessages = '/api/v2/tasks/local%7Ccodex%3Aother/messages';
@@ -86,4 +92,5 @@ test('desktop shows local tasks while connecting and combines them with each rem
   const offline = await snapshot();
   assert.equal(offline.syncStatus, 'offline');
   assert.deepEqual(offline.tasks.map(task => task.deviceOnline), [true, false]);
+  assert.deepEqual(offline.quotas, { codex: localQuota });
 });

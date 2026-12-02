@@ -3,6 +3,9 @@ import type { AsyncPrompt } from './asyncQuestions.ts';
 
 export type BoardSession = Session & { attachedTo?: string };
 export type ToolId = 'codex' | 'claude' | 'gemini' | 'dsh';
+export type QuotaWindow = { remainingPct: number; resetsAt?: number };
+export type SubscriptionQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow; updatedAt: number };
+export type ToolQuotas = Partial<Record<ToolId, SubscriptionQuota>>;
 export type TaskStatus = 'working' | 'needs-you' | 'idle' | 'finished' | 'failed' | 'unknown';
 export type StepKind = 'user' | 'message' | 'plan' | 'command' | 'edit' | 'read' | 'search' | 'tool' | 'agent' | 'approval' | 'wait' | 'turn' | 'error';
 export type Step = {
@@ -43,5 +46,6 @@ export type Snapshot = {
     lastFailure?: { at: number; message: string }; lastSuccessMs?: number;
   };
   tools: { id: ToolId; name: string; surfaces: string[]; counts: Record<TaskStatus, number> }[]; tasks: Task[];
+  quotas?: ToolQuotas;
 };
 export const newStats = (): Stats => ({ commands: 0, commandsFailed: 0, filesChanged: 0, toolCalls: 0, subagents: 0, searches: 0 });
