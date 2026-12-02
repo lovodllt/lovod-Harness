@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
 import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
@@ -131,11 +131,13 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const composing = useRef(false);
   const follow = useRef(true);
   const voiceRequest = useRef<AbortController>(undefined);
+  const localVoiceActive = useRef(false);
   const desktopDictationUsed = useRef(false);
   const [open, setOpen] = useState(false);
   const [showLatest, setShowLatest] = useState(false);
   const [draft, setDraft] = useState("");
   const [startingDictation, setStartingDictation] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
   const [model, setModel] = useState("");
   const [changingModel, setChangingModel] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -214,22 +216,47 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
     ?? (filesUnavailable ? "当前会话无法接收文档，请重连或移除对应附件。" : undefined)
     ?? (!mode && !steerTurnId && canDraft ? history.data?.reason : undefined);
   const composerPlaceholder = mode || steerTurnId ? "给当前会话发消息…" : canDraft ? "先写草稿…" : history.data?.reason ?? "正在读取会话…";
-  const canSend = !history.error && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
+  const localDictation = voiceInput?.provider === "local";
+  const canSend = !history.error && !(localDictation && (recordingVoice || startingDictation))
+    && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable;
   const canSubmit = canSend && !!primaryAction && (!pendingModel || !!controls?.canChangeModel || primaryAction === "steer");
   const showSteer = !!steerTurnId && !!mode && !pending.current;
-  const canDictate = !!mode && !!voiceInput?.enabled && voiceInput.available;
+  const canDictate = canDraft && !!voiceInput?.enabled && voiceInput.available;
+  const voiceLabel = !voiceInput?.available ? "本机听写暂不可用" : !voiceInput.enabled ? "请在会话设置中启用麦克风输入"
+    : localDictation ? (startingDictation ? "正在处理听写" : recordingVoice ? "结束并转写" : "开始听写") : "系统听写";
 
   useEffect(() => {
     if (!open) desktopDictationUsed.current = false;
     if (!open || !canDictate) return;
-    return () => {
-      if (!voiceRequest.current) return;
-      voiceRequest.current.abort();
+    const cancel = () => {
+      voiceRequest.current?.abort();
       voiceRequest.current = undefined;
       setStartingDictation(false);
+      if (localVoiceActive.current) {
+        localVoiceActive.current = false;
+        setRecordingVoice(false);
+        void dictation?.cancel().catch(() => {});
+      }
+    };
+    const onVisibility = () => { if (document.hidden) cancel(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      cancel();
     };
   }, [open, canDictate]);
+
+  useEffect(() => {
+    if (!recordingVoice) return;
+    const timeout = window.setTimeout(() => {
+      localVoiceActive.current = false;
+      setRecordingVoice(false);
+      void dictation?.cancel().catch(() => {});
+      setError("已达到录音时长上限，请重新录制。");
+    }, 60_000);
+    return () => window.clearTimeout(timeout);
+  }, [recordingVoice]);
 
   function scrollToLatest() {
     const list = scroller.current;
@@ -311,19 +338,33 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
 
   async function startDictation() {
     const input = textarea.current;
-    if (!dictation || !input || !canDictate || busy || voiceRequest.current) return;
+    if (!dictation || !input || !voiceInput || !canDictate || busy || voiceRequest.current) return;
 
     const request = new AbortController();
     voiceRequest.current = request;
+    localVoiceActive.current = localDictation;
     setStartingDictation(true);
+    setRecordingVoice(false);
     setError("");
     // System voice commands can press Enter. Require the send button after starting dictation.
     desktopDictationUsed.current = true;
     input.focus();
     try {
-      await dictation.start();
+      const result = await dictation.start(voiceInput.provider);
+      if (request.signal.aborted || !localDictation) return;
+      localVoiceActive.current = result?.recording === true;
+      setRecordingVoice(localVoiceActive.current);
+      if (result?.text) {
+        const { selectionStart, selectionEnd, value } = input;
+        updateDraft((value.slice(0, selectionStart) + result.text + value.slice(selectionEnd)).slice(0, MAX_DRAFT_LENGTH));
+      }
     } catch (error) {
-      if (!request.signal.aborted) setError(dictationError(error, "无法启动系统听写。"));
+      if (!request.signal.aborted) {
+        localVoiceActive.current = false;
+        setRecordingVoice(false);
+        if (localDictation) void dictation.cancel().catch(() => {});
+        setError(dictationError(error, "无法完成听写。"));
+      }
     } finally {
       if (voiceRequest.current === request) {
         voiceRequest.current = undefined;
@@ -538,9 +579,11 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
                       }} />
                     <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
                       disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-                    {canDictate && <button type="button" className="chat-attach" aria-label="系统听写" title="系统听写"
-                      disabled={busy || startingDictation} onClick={() => void startDictation()}>
-                      <Mic size={17} aria-hidden="true" />
+                    {dictation && voiceInput?.provider !== "unsupported" && <button type="button"
+                      className={`chat-attach${recordingVoice ? " recording" : ""}`} aria-label={voiceLabel} title={voiceLabel}
+                      aria-pressed={localDictation ? recordingVoice : undefined}
+                      disabled={!canDictate || busy || startingDictation} onClick={() => void startDictation()}>
+                      {recordingVoice ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
                     </button>}
                     {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在原客户端切换模型"}>
                       <select aria-label="模型" value={pickedModel} disabled={!controls.canChangeModel || busy || changingModel}

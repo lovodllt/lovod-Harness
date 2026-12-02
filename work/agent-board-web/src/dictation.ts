@@ -1,5 +1,5 @@
 export type DictationStatus = {
-  provider: "windows" | "myna" | "unsupported";
+  provider: "windows" | "myna" | "local" | "unsupported";
   available: boolean;
   enabled: boolean;
 };
@@ -7,7 +7,8 @@ export type DictationStatus = {
 type DesktopDictation = {
   status(): Promise<DictationStatus>;
   setEnabled(enabled: boolean): Promise<DictationStatus>;
-  start(): Promise<void>;
+  start(provider: DictationStatus["provider"]): Promise<{ recording?: boolean; text?: string } | undefined>;
+  cancel(): Promise<void>;
 };
 
 declare global {

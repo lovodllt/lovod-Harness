@@ -24,6 +24,7 @@ let agent;
 let remoteOrigin;
 let pairedDevice;
 let desktopBoard;
+let dictation;
 
 function safeHttps(value) {
   if (typeof value !== 'string' || value.length > 512) return;
@@ -113,6 +114,7 @@ function showMain() {
   }
   mainWindow = boardWindow(localOrigin);
   mainWindow.on('close', event => {
+    dictation?.cancel();
     if (!quitting && tray) { event.preventDefault(); mainWindow.hide(); }
   });
 }
@@ -205,7 +207,7 @@ async function start() {
   localOrigin = desktopBoard.origin;
   writeLog('桌面看板 ' + localOrigin + '\n');
 
-  const dictation = desktopDictation(stateDirectory);
+  dictation = desktopDictation(stateDirectory);
   const failures = failureAcknowledgements(stateDirectory);
   function validateBoardWindow(event) {
     if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents
@@ -230,10 +232,14 @@ async function start() {
     if (typeof enabled !== 'boolean') throw new Error('无效的听写设置。');
     return dictation.setEnabled(enabled);
   });
-  ipcMain.handle('lookout:dictation-start', event => {
+  ipcMain.handle('lookout:dictation-start', (event, provider) => {
     validateBoardWindow(event);
     if (!mainWindow.isFocused()) throw new Error('请先聚焦会话输入框。');
-    return dictation.start(mainWindow.getNativeWindowHandle());
+    return dictation.start(mainWindow.getNativeWindowHandle(), provider);
+  });
+  ipcMain.handle('lookout:dictation-cancel', event => {
+    validateBoardWindow(event);
+    dictation.cancel();
   });
 
   ipcMain.handle('lookout:pair', async (event, address, secret) => {
@@ -268,6 +274,7 @@ else {
   app.on('window-all-closed', () => { if (!tray) app.quit(); });
   app.on('before-quit', () => {
     quitting = true;
+    dictation?.cancel();
     tray?.destroy();
     desktopBoard?.close();
     for (const child of services) child.kill();

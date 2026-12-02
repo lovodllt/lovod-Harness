@@ -8,7 +8,8 @@ import {
 
 const dictationNotes: Record<DictationStatus["provider"], { available: string; unavailable: string }> = {
   windows: { available: "使用 Windows 11 语音键入，需要联网。", unavailable: "当前设备无法启动 Windows 11 语音键入。" },
-  myna: { available: "使用当前桌面的 Myna，点麦克风开始或结束听写。", unavailable: "未检测到正在运行的 Myna。你也可以使用已有的桌面听写工具。" },
+  myna: { available: "使用当前桌面的 Myna，点麦克风开始或结束听写。", unavailable: "未检测到正在运行的 Myna 或本地离线听写引擎。" },
+  local: { available: "使用本机离线识别。点击麦克风开始录音，再点一次转写到草稿。单次录音最多 60 秒。", unavailable: "本机离线听写引擎暂不可用。" },
   unsupported: { available: "", unavailable: "当前平台未提供可调用的系统听写。" },
 };
 
