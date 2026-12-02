@@ -47,38 +47,46 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
   const [open, setOpen] = useState(defaultOpen && !dialogue);
   const [overflow, setOverflow] = useState(false);
   const preview = useRef<HTMLDivElement>(null);
-  const messageId = useId();
+  const bodyId = useId();
   const text = dialogue ? (step.text ?? step.title).trim() : "";
   const firstLine = text.split(/\r?\n/).map(line => line.trim()).find(line => line && !imageLine.test(line)
     && !/^(?:`{3,}\w*|~{3,}\w*|\$\$)$/.test(line)) ?? text;
-  const expandable = dialogue ? text !== firstLine || overflow : hasBody(step);
+  const multiline = text !== firstLine;
+  const expandable = dialogue ? multiline || overflow : hasBody(step);
   const dur = step.state === "running" ? duration(now - step.at) : duration(step.durationMs);
 
   useLayoutEffect(() => {
     const target = preview.current;
-    if (!target) return;
+    if (!target || multiline) return;
     const check = () => setOverflow(target.getBoundingClientRect().height > target.parentElement!.clientHeight + 1);
     check();
     const observer = new ResizeObserver(check);
     observer.observe(target);
     return () => observer.disconnect();
-  }, [firstLine, open]);
+  }, [firstLine, multiline, open]);
 
   return (
     <li className={`step k-${step.kind} s-${step.state}${open ? " open" : ""}`}>
       <div
-        className={`step-head${expandable && !dialogue ? " clickable" : ""}`}
-        onClick={expandable && !dialogue ? () => setOpen(!open) : undefined}
+        className={`step-head${expandable ? " clickable" : ""}`}
+        role={expandable ? "button" : undefined}
+        tabIndex={expandable ? 0 : undefined}
+        aria-expanded={expandable ? open : undefined}
+        aria-controls={open && expandable ? bodyId : undefined}
+        onClick={expandable ? () => setOpen(value => !value) : undefined}
+        onKeyDown={expandable ? event => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          setOpen(value => !value);
+        } : undefined}
       >
         <span className="step-time">{clock(step.at)}</span>
         <span className={`step-icon ki-${step.kind}`} title={KIND_LABEL[step.kind]}><KindIcon kind={step.kind} size={13} /></span>
         <div className="step-main">
-          {dialogue ? <div id={messageId} className="step-message">
-            {open ? <ChatText text={text} preserveLines textOnly /> : <div className="step-message-preview" role="group" aria-label={firstLine}>
+          {dialogue && !open ? <div className="step-message-preview" role="group" aria-label={firstLine}>
               <div ref={preview} inert><ChatText text={firstLine} preserveLines textOnly /></div>
-            </div>}
-          </div> : <span className="step-title">
-              {step.title}
+            </div> : <span className="step-title">
+              {dialogue ? KIND_LABEL[step.kind] : step.title}
               {step.count && step.count > 1 ? <span className="step-count">×{step.count}</span> : null}
             </span>}
           {step.detail && <span className={`step-detail${step.state === "failed" ? " c-failed" : ""}`}>{step.detail}</span>}
@@ -88,16 +96,11 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
           {step.exitCode != null && step.exitCode !== 0 && <span className="exit-bad">exit {step.exitCode}</span>}
           {dur && <span className="step-dur">{dur}</span>}
           <StateIcon state={step.state} size={13} />
-          {dialogue ? <span className="step-message-toggle-slot">
-            {expandable && <button type="button" className="step-message-toggle" aria-controls={messageId} aria-expanded={open}
-              aria-label={open ? "折叠消息" : "展开消息"} title={open ? "折叠消息" : "展开消息"} onClick={() => setOpen(!open)}>
-              <ChevronRight size={13} className="chev" />
-            </button>}
-          </span> : expandable && <ChevronRight size={13} className="chev" />}
+          {expandable && <ChevronRight size={13} className="chev" aria-hidden="true" />}
         </span>
       </div>
-      {open && expandable && !dialogue && (
-        <div className="step-body">
+      {open && expandable && (
+        <div id={bodyId} className="step-body">
           {step.command && (
             <div className="code-block">
               <div className="code-head"><span>$ 命令{step.cwd ? ` · ${step.cwd}` : ""}</span><CopyBtn text={step.command} /></div>
@@ -113,7 +116,8 @@ function StepRow({ step, now, defaultOpen }: { step: Step; now: number; defaultO
               </div>
             </details>
           )}
-          {step.text && <div className="step-text">{step.text}</div>}
+          {dialogue ? <div className="step-text step-message-body"><ChatText text={text} preserveLines textOnly /></div>
+            : step.text && <div className="step-text">{step.text}</div>}
           {step.paths && step.paths.length > 0 && (
             <div className="path-list">
               {step.paths.map((p) => <span key={p} className="path-chip" title={p}>{basename(p)}<em>{p}</em></span>)}

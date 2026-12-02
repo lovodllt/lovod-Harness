@@ -619,6 +619,7 @@ pre, code { font-family: var(--mono); }
 .step-head { display: flex; align-items: flex-start; gap: 10px; padding: 5px 8px; border-radius: 7px; position: relative; }
 .step-head.clickable { cursor: pointer; }
 .step-head.clickable:hover { background: var(--hover); }
+.step-head.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .step.open > .step-head { background: var(--hover); }
 .step-time { flex: none; width: 52px; font-family: var(--mono); font-size: 11px; color: var(--text-3); padding-top: 2px; }
 .step-icon {
@@ -636,12 +637,8 @@ pre, code { font-family: var(--mono); }
 .step-main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding-top: 1px; }
 .step-title { font-size: 12.5px; color: var(--text); word-break: break-word; }
 .k-turn .step-title, .k-wait .step-title { color: var(--text-3); }
-.step-message { min-width: 0; font-weight: 600; }
-.step-message .chat-text { font-size: 12.5px; line-height: 20px; }
-.step-message-preview { max-height: 20px; overflow: hidden; }
-.step-message-toggle-slot { width: 24px; height: 20px; }
-.step-message-toggle { display: grid; width: 24px; height: 20px; place-items: center; padding: 0; border-radius: 5px; }
-.step-message-toggle:hover { background: var(--hover); color: var(--text); }
+.step-message-preview { max-height: 20px; overflow: hidden; font-weight: 600; }
+.step-message-preview .chat-text, .step-message-body .chat-text { font-size: 12.5px; line-height: 20px; }
 .s-running .step-title { font-weight: 600; }
 .step-count { margin-left: 6px; font-size: 11px; color: var(--text-3); font-family: var(--mono); }
 .step-detail { font-size: 11.5px; color: var(--text-3); }
@@ -674,6 +671,7 @@ pre, code { font-family: var(--mono); }
 .code.out { background: var(--code-bg); color: var(--code-text); }
 .code.out.bad { box-shadow: inset 3px 0 0 var(--failed); }
 .step-text { white-space: pre-wrap; word-break: break-word; color: var(--text-2); background: var(--panel-2); border: 1px solid var(--line-2); padding: 8px 10px; border-radius: 8px; }
+.step-text.step-message-body { white-space: normal; color: var(--text); font-weight: 600; }
 .path-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .path-chip {
   display: inline-flex; gap: 6px; align-items: baseline; font-family: var(--mono); font-size: 11.5px; padding: 2px 8px;
