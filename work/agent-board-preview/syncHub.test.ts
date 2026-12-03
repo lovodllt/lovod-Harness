@@ -101,6 +101,8 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     }
     const socket = new WebSocket(view.replace('http:', 'ws:') + '/api/sync/agent');
     await assert.rejects(once(socket, 'open'), /Unexpected server response: 404/);
+    assert.equal((await request(view, '/api/v2/session-launch/local/codex')).status, 404);
+    assert.equal((await request(view, '/api/v2/session-launch/local/codex', { method: 'POST' })).status, 405);
 
     const pairing = await request(hub, '/api/sync/pair', { method: 'POST', headers: {
       Origin: hub, 'Content-Type': 'application/json', 'X-Board-Sync': '1',
@@ -119,12 +121,20 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     remote.on('message', raw => {
       const message = JSON.parse(String(raw));
       if (message.type !== 'request') return;
+      if (message.request.path === '/api/v2/session-launch/local/codex') {
+        const launched = message.request.method === 'POST';
+        remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: launched ? 202 : 200, type: 'application/json',
+          body: Buffer.from(JSON.stringify(launched ? { state: 'started', taskId: task.id }
+            : { models: [{ id: 'fixture', name: 'Fixture', efforts: ['high'] }] })).toString('base64'),
+        } }));
+        return;
+      }
       remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: 200, type: 'application/json',
         body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false, fileChanges })).toString('base64'),
       } }));
     });
     remote.send(JSON.stringify({ type: 'snapshot', snapshot: {
-      tasks: [task], tools: [], summarizer: { mode: 'rules' }, quotas: { codex: remoteQuota, gemini: remoteQuota },
+      tasks: [task], tools: [], launchers: ['codex'], summarizer: { mode: 'rules' }, quotas: { codex: remoteQuota, gemini: remoteQuota },
     } }));
     const remoteId = registeredId + '|' + task.id;
     let synced;
@@ -137,6 +147,17 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.deepEqual(synced?.devices.find((device: { id: string }) => device.id === registeredId)?.quotas, {
       codex: remoteQuota, gemini: remoteQuota,
     });
+    assert.deepEqual(synced?.devices.find((device: { id: string }) => device.id === registeredId)?.launchers, ['codex']);
+    const launchPath = '/api/v2/session-launch/' + registeredId + '/codex';
+    const launchModels = await request(hub, launchPath);
+    assert.equal(launchModels.status, 200);
+    assert.deepEqual((await launchModels.json()).models[0].efforts, ['high']);
+    assert.equal((await request(hub, launchPath, { method: 'POST' })).status, 403);
+    const launched = await request(hub, launchPath, { method: 'POST', headers: {
+      Origin: hub, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-session-launch',
+    }, body: '{"text":"first message"}' });
+    assert.equal(launched.status, 202);
+    assert.equal((await launched.json()).taskId, remoteId);
     const limited = await request(hub, '/api/v2/tasks/' + encodeURIComponent(remoteId) + '/timeline?maxBytes=16384');
     assert.equal(limited.status, 200);
     const result = await limited.json();

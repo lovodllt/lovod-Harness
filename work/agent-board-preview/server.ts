@@ -17,7 +17,9 @@ import { readCodexQuota } from './codexQuota.ts';
 import { readStatuslineQuotas } from './statuslineQuota.ts';
 import { readAntigravityQuota } from './antigravityQuota.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
-import type { Activity, Snapshot, SubscriptionQuota, Task, ToolQuotas } from './types.ts';
+import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
+import { SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute } from './syncProtocol.ts';
+import type { Activity, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
 const port = process.env.BOARD_PORT ?? '4780';
@@ -31,6 +33,7 @@ const mime: Record<string, string> = {
 const collector = new Worker(new URL(import.meta.url.endsWith('.ts') ? './collector.ts' : './collector.js', import.meta.url));
 const settings = createApiSettings();
 const messages = createSessionMessages();
+const launches = createSessionLaunches();
 const settingsPath = '/api/v2/settings/summarizer';
 let snapshot: Snapshot | undefined;
 let snapshotJson: string | undefined;
@@ -39,6 +42,7 @@ let nextCodexCheck = 0;
 let geminiQuota: SubscriptionQuota | undefined;
 let nextGeminiCheck = 0;
 let quotas: ToolQuotas | undefined;
+let launchers: ToolId[] | undefined;
 let readingQuotas = false;
 let ready: () => void;
 const initial = new Promise<void>(done => { ready = done; });
@@ -46,7 +50,12 @@ let serial = 0;
 const pending = new Map<number, (value: { status: number; body: unknown }) => void>();
 
 function publishSnapshot() {
-  if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, quotas: compactQuotas(quotas) });
+  if (snapshot) snapshotJson = JSON.stringify({ ...snapshot, quotas: compactQuotas(quotas), launchers });
+}
+
+async function refreshLaunchers() {
+  launchers = await launches.available();
+  publishSnapshot();
 }
 
 async function checkGeminiQuota(statusline?: SubscriptionQuota) {
@@ -84,6 +93,8 @@ async function refreshQuotas() {
 
 void refreshQuotas();
 setInterval(() => void refreshQuotas(), 5000).unref();
+void refreshLaunchers();
+setInterval(() => void refreshLaunchers(), 30_000).unref();
 
 collector.on('message', ({ kind, body, serial, status }) => {
   if (kind === 'snapshot') {
@@ -199,12 +210,12 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
   const task = snapshot?.tasks.find(item => item.id === id);
   if (!task) { json(response, 404, { error: '当前看板已找不到这条会话。' }); return; }
   if (submit) {
-    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown } | null;
+    const action = body as { type?: unknown; questionId?: unknown; answers?: unknown; model?: unknown; effort?: unknown } | null;
     const result = action?.type === 'answer'
       ? typeof action.questionId === 'string' && action.questionId.startsWith('async:')
         ? await answerAsyncQuestion(task, action.questionId, action.answers)
         : await answerCodexQuestion(task, action)
-      : action?.type === 'model' ? await switchCodexModel(task, action.model)
+      : action?.type === 'model' ? await switchCodexModel(task, action.model, action.effort)
         : await messages.submit(task, body);
     json(response, 200, result);
     return;
@@ -217,13 +228,17 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     return;
   }
   const limit = rawLimit === null ? CONVERSATION_USER_LIMIT : Number(rawLimit);
-  const [detail, controls, queue] = await Promise.all([
+  const [detail, codex, queue] = await Promise.all([
     collectedDetail('conversation', id, { limit, before }),
     before ? undefined : codexControls(task), before ? undefined : codexQueue(task),
   ]);
   if (before && detail.status !== 200) { json(response, detail.status, detail.body); return; }
   const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions'> & { previousCursor?: string } : undefined;
   const result = before ? { messages: [] } : await messages.list(task, data, queue);
+  const controls = codex ?? (!before && task.tool === 'gemini' && task.surface === 'Antigravity CLI' && 'mode' in result && result.mode
+    ? await antigravityLaunchModels().then(models => ({
+      models, canChangeModel: models.length > 0, modelOnSend: true, waitingOnQuestion: false, prompts: [],
+    })) : undefined);
   const asyncPrompts = !before && ['CLI', '桌面端'].includes(task.surface) ? data?.asyncQuestions?.flatMap(prompt => {
     if (!prompt.turnId) return [];
     const receipt = result.messages.find(item => item.id === asyncAnswerId(task.id, prompt.id));
@@ -282,6 +297,23 @@ const server = createServer(async (request, response) => {
   if (refusalFor(request)) { json(response, 403, { error: 'forbidden' }); return; }
   try {
     const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+    const launch = sessionLaunchRoute(url.pathname + url.search);
+    if (launch) {
+      if (launch.device !== 'local') { json(response, 404, { error: '找不到这台电脑。' }); return; }
+      if (request.method === 'GET') {
+        const id = url.searchParams.get('requestId');
+        json(response, 200, id === null ? await launches.options(launch.tool) : launches.receipt(launch.tool, id));
+      } else if (request.method === 'POST') {
+        const refused = actionRefusalFor(request, SESSION_LAUNCH_HEADER, SESSION_LAUNCH_BODY_LIMIT);
+        if (refused || request.headers.origin !== 'http://' + request.headers.host) {
+          response.setHeader('Connection', 'close');
+          json(response, refused?.status ?? 403, { error: '请在看板内新建会话。' });
+        } else {
+          json(response, 202, launches.submit(launch.tool, await readJsonBody(request, SESSION_LAUNCH_BODY_LIMIT)));
+        }
+      } else { response.setHeader('Allow', 'GET, POST'); json(response, 405, { error: 'method-not-allowed' }); }
+      return;
+    }
     if ([settingsPath, settingsPath + '/test', settingsPath + '/models'].includes(url.pathname)) {
       const operation = url.pathname.endsWith('/models') ? 'models' : url.pathname.endsWith('/test') ? 'test' : 'save';
       await apiSettings(request, response, operation);
@@ -322,7 +354,7 @@ const server = createServer(async (request, response) => {
     if (path === '/api' || path.startsWith('/api/')) { json(response, 404, { error: 'not-found' }); return; }
     await staticPage(response, path);
   } catch (error) {
-    if (!response.headersSent && (error instanceof SettingsError || error instanceof SessionMessageError || error instanceof CodexControlError)) json(response, error.status, { error: error.message });
+    if (!response.headersSent && (error instanceof SettingsError || error instanceof SessionMessageError || error instanceof CodexControlError || error instanceof SessionLaunchError)) json(response, error.status, { error: error.message });
     else if (!response.headersSent) json(response, 500, { error: '读取请求失败' });
     else response.end();
   }

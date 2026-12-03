@@ -12,6 +12,7 @@ import { queuedMessageDigest, sendNativeCodexMessage, startCodexQueue, type Nati
 import { localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { decodeImage, imageDataUrl, MAX_IMAGES, MAX_IMAGE_BYTES } from './conversationImages.ts';
 import { fileIntent, readSessionFile, withSessionFiles, type SessionFile } from './sessionFiles.ts';
+import { antigravityLaunchModels } from './sessionLaunches.ts';
 import { display, messageDigest } from './traceFields.ts';
 import type { MessageEvidence, Task } from './types.ts';
 
@@ -30,7 +31,7 @@ export type MessageTurn = { turnId: string; outcome: MessageOutcome };
 export type MessageEvents = { inputs: MessageEvidence[]; turns: MessageTurn[] };
 type MessageTarget = Pick<Task, 'id' | 'tool' | 'surface' | 'status' | 'cwd'>;
 type SendResult = { state: 'queued' | 'steered' | 'processing' | 'rejected' | 'unconfirmed'; detail?: string; queueId?: string; turnId?: string };
-type SendOptions = { model?: string; mayResume: boolean; expectedTurnId?: string };
+type SendOptions = { model?: string; effort?: string; mayResume: boolean; expectedTurnId?: string };
 type Stored = {
   id: string; task_id: string; digest: string; preview: string; mode: string;
   state: SendResult['state'] | 'steered' | 'dispatching' | 'processing' | 'deleted' | MessageOutcome;
@@ -43,7 +44,7 @@ export class SessionMessageError extends Error {
 }
 
 function readMessage(raw: unknown, directAnswer: boolean) {
-  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; files?: unknown; model?: unknown; expectedTurnId?: unknown } | null;
+  const body = raw as { requestId?: unknown; text?: unknown; mode?: unknown; images?: unknown; files?: unknown; model?: unknown; effort?: unknown; expectedTurnId?: unknown } | null;
   const input = typeof body?.text === 'string' ? body.text.replace(/\r\n?/g, '\n').trim() : '';
   const id = body?.requestId;
   const mode = body?.mode;
@@ -56,8 +57,10 @@ function readMessage(raw: unknown, directAnswer: boolean) {
   if (body?.model !== undefined && !model) {
     throw new SessionMessageError('模型设置不正确。', 400);
   }
+  const effort = typeof body?.effort === 'string' && /^[a-z][a-z0-9_-]{0,24}$/.test(body.effort) ? body.effort : undefined;
+  if (body?.effort !== undefined && !effort) throw new SessionMessageError('思考强度设置不正确。', 400);
   const expectedTurnId = typeof body?.expectedTurnId === 'string' && /^[\w.:-]{1,128}$/.test(body.expectedTurnId) ? body.expectedTurnId : undefined;
-  if (targetsTurn ? !expectedTurnId || model !== undefined : body?.expectedTurnId !== undefined) {
+  if (targetsTurn ? !expectedTurnId || model !== undefined || effort !== undefined : body?.expectedTurnId !== undefined) {
     throw new SessionMessageError('请求需要指定当前回合。', 400);
   }
   const images: string[] = [];
@@ -91,8 +94,9 @@ function readMessage(raw: unknown, directAnswer: boolean) {
   }
   const text = input || (files.length ? '请查看附上的文件。' : '请查看附上的图片。');
   // Keep the saved intent compatible with retries from existing clients.
-  const intent = targetsTurn ? JSON.stringify([mode, expectedTurnId]) : model ? JSON.stringify([mode, null, model]) : mode;
-  return { id: id.toLowerCase(), text, mode: mode as MessageAction, images, files, model, expectedTurnId, intent,
+  const intent = targetsTurn ? JSON.stringify([mode, expectedTurnId])
+    : effort ? JSON.stringify([mode, null, model ?? null, effort]) : model ? JSON.stringify([mode, null, model]) : mode;
+  return { id: id.toLowerCase(), text, mode: mode as MessageAction, images, files, model, effort, expectedTurnId, intent,
     digest: messageDigest(fileIntent(text, files), images) };
 }
 
@@ -123,7 +127,7 @@ function codexQueueCli() {
 }
 
 async function sendToCodex(thread: string, text: string, mode: MessageAction, requestId: string, images: string[], options: SendOptions): Promise<SendResult> {
-  if (mode === 'steer' || mode === 'answer' || images.length || options.model || await localCodexAvailable()) {
+  if (mode === 'steer' || mode === 'answer' || images.length || options.model || options.effort || await localCodexAvailable()) {
     return sendNativeCodexMessage(thread, { text, mode, requestId, images, ...options });
   }
   const executable = await codexQueueCli();
@@ -149,7 +153,12 @@ export function createSessionMessages(
   path = process.env.BOARD_INTERVENTION_DB || fileURLToPath(new URL('../../logs/session-messages.sqlite', import.meta.url)),
   send = sendToCodex,
   canQueue = async () => await localCodexAvailable() || Boolean(await codexQueueCli()),
-  agy = { available: antigravityAvailable, workspace: antigravityWorkspace, start: startAntigravityMessage },
+  agy: {
+    available: typeof antigravityAvailable; workspace: typeof antigravityWorkspace;
+    start: (id: string, cwd: string, text: string, model?: string) => ReturnType<typeof startAntigravityMessage>;
+    models?: typeof antigravityLaunchModels;
+  } = { available: antigravityAvailable, workspace: antigravityWorkspace,
+    start: (id, cwd, text, model) => startAntigravityMessage(id, cwd, text, undefined, model) },
   wakeCodexQueue = startCodexQueue,
 ) {
   let store: DatabaseSync | undefined;
@@ -172,14 +181,14 @@ export function createSessionMessages(
           id TEXT PRIMARY KEY, task_id TEXT NOT NULL, digest TEXT NOT NULL,
           preview TEXT NOT NULL, mode TEXT NOT NULL, state TEXT NOT NULL,
           created_at INTEGER NOT NULL, detail TEXT, turn_id TEXT, preview_meta TEXT,
-          queue_id TEXT, queue_client_id TEXT, delivery_digest TEXT, dispatch_text TEXT
+          queue_id TEXT, queue_client_id TEXT, delivery_digest TEXT, dispatch_text TEXT, dispatch_model TEXT
         );
         CREATE INDEX IF NOT EXISTS messages_by_task ON messages (task_id, created_at);
         CREATE UNIQUE INDEX IF NOT EXISTS messages_pending_text ON messages (task_id, digest)
           WHERE state IN ('dispatching', 'unconfirmed', 'queued');
       `);
       const columns = db.prepare('PRAGMA table_info(messages)').all();
-      for (const name of ['preview_meta', 'queue_id', 'queue_client_id', 'delivery_digest', 'dispatch_text']) {
+      for (const name of ['preview_meta', 'queue_id', 'queue_client_id', 'delivery_digest', 'dispatch_text', 'dispatch_model']) {
         if (!columns.some(column => column.name === name)) db.exec(`ALTER TABLE messages ADD COLUMN ${name} TEXT`);
       }
       db.exec('COMMIT');
@@ -244,13 +253,13 @@ export function createSessionMessages(
     const ready = tasks.filter(task => antigravityConversation(task) && task.status !== 'unknown' && !agyBusy(task));
     if (!ready.length) return;
     const db = database();
-    const next = db.prepare("SELECT id, dispatch_text FROM messages WHERE task_id = ? AND state = 'queued' AND dispatch_text IS NOT NULL ORDER BY created_at, rowid LIMIT 1");
-    const claim = db.prepare("UPDATE messages SET state = 'dispatching', dispatch_text = NULL WHERE id = ? AND state = 'queued' AND dispatch_text IS NOT NULL");
+    const next = db.prepare("SELECT id, dispatch_text, dispatch_model FROM messages WHERE task_id = ? AND state = 'queued' AND dispatch_text IS NOT NULL ORDER BY created_at, rowid LIMIT 1");
+    const claim = db.prepare("UPDATE messages SET state = 'dispatching', dispatch_text = NULL, dispatch_model = NULL WHERE id = ? AND state = 'queued' AND dispatch_text IS NOT NULL");
     const accepted = db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state = 'dispatching'");
     const settled = db.prepare("UPDATE messages SET state = ?, detail = ? WHERE id = ? AND state IN ('processing', 'unconfirmed')");
     await Promise.all(ready.map(async task => {
       if (agyBusy(task)) return;
-      const queued = next.get(task.id) as { id: string; dispatch_text: string } | undefined;
+      const queued = next.get(task.id) as { id: string; dispatch_text: string; dispatch_model?: string } | undefined;
       if (!queued) return;
       const id = antigravityConversation(task)!;
       agyRunning.set(task.id, queued.id);
@@ -260,7 +269,7 @@ export function createSessionMessages(
         if (!cap.mode) return;
         const cwd = await agy.workspace(task, id);
         if (!cwd || !claim.run(queued.id).changes) return;
-        const execution = agy.start(id, cwd, queued.dispatch_text);
+        const execution = agy.start(id, cwd, queued.dispatch_text, queued.dispatch_model ?? undefined);
         const ack = await execution.started;
         accepted.run(ack.state, ack.detail ?? null, queued.id);
         launched = true;
@@ -368,7 +377,7 @@ export function createSessionMessages(
     const agyId = antigravityConversation(task);
     const thread = task.tool === 'codex' ? taskIdPattern.exec(task.id)?.[1] : undefined;
     if (!thread && !agyId) throw new SessionMessageError('当前会话仅支持查看。', 409);
-    if (agyId && (body.mode === 'steer' || body.mode === 'answer' || body.model || body.images.length)) {
+    if (agyId && (body.mode === 'steer' || body.mode === 'answer' || body.images.length)) {
       throw new SessionMessageError('Antigravity CLI 可继续会话或排队发送，当前无法引导正在运行的回合。', 400);
     }
     const db = database();
@@ -386,6 +395,15 @@ export function createSessionMessages(
     const cap = body.mode === 'steer' || body.mode === 'answer' ? { mode: body.mode } : await capability(task);
     const sendMode = cap.mode;
     if (!sendMode) throw new SessionMessageError(('reason' in cap && cap.reason) || '当前会话暂时无法发送。', 409);
+    let dispatchModel: string | null = null;
+    if (agyId && (body.model || body.effort)) {
+      const selected = (await (agy.models ?? antigravityLaunchModels)()).find(model => model.id === body.model);
+      if (!selected || (body.effort && !selected.efforts?.includes(body.effort))) {
+        throw new SessionMessageError('所选模型或思考强度已不可用。', 400);
+      }
+      const effort = body.effort ?? selected.defaultEffort;
+      dispatchModel = effort ? selected.id + '-' + effort : selected.id;
+    }
     const replies = readAsyncReplies(body.text);
     const preview = replies.length ? { text: asyncReplyText(replies), files: [] } : splitChatAttachments(body.text);
     const receiptFiles = [...body.files, ...preview.files].map(({ name }) => ({ name }));
@@ -414,13 +432,13 @@ export function createSessionMessages(
       if (body.files.length) db.prepare('UPDATE messages SET delivery_digest = ? WHERE id = ?')
         .run(messageDigest(deliveryText, body.images), body.id);
       if (agyId) {
-        db.prepare("UPDATE messages SET state = 'queued', dispatch_text = ? WHERE id = ? AND state = 'dispatching'")
-          .run(deliveryText, body.id);
+        db.prepare("UPDATE messages SET state = 'queued', dispatch_text = ?, dispatch_model = ? WHERE id = ? AND state = 'dispatching'")
+          .run(deliveryText, dispatchModel, body.id);
         void dispatchReady([task]).catch(() => console.error('Could not process the Antigravity message queue'));
         return view(find.get(body.id) as Stored);
       }
       const result = await send(thread!, deliveryText, sendMode, body.id, body.images, {
-        model: body.model, mayResume: task.status === 'finished' || task.status === 'failed', expectedTurnId: body.expectedTurnId,
+        model: body.model, ...(body.effort ? { effort: body.effort } : {}), mayResume: task.status === 'finished' || task.status === 'failed', expectedTurnId: body.expectedTurnId,
       });
       db.prepare("UPDATE messages SET state = ?, detail = ?, queue_id = ?, turn_id = ? WHERE id = ? AND state = 'dispatching'")
         .run(result.state, result.detail ?? null, result.queueId ?? null,

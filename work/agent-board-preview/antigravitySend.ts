@@ -13,7 +13,7 @@ const conversationPattern = /^antigravity-cli:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0
 const RESTORE_TIMEOUT_MS = 45_000;
 const agyHome = () => join(homedir(), '.gemini', 'antigravity-cli');
 type Target = Pick<Task, 'id' | 'tool' | 'surface' | 'cwd'>;
-type Result = { state: 'processing' | 'completed' | 'interrupted' | 'rejected' | 'unconfirmed'; detail?: string };
+type Result = { state: 'processing' | 'completed' | 'interrupted' | 'rejected' | 'unconfirmed'; detail?: string; conversationId?: string };
 
 export const antigravityConversation = (task: Target) => task.tool === 'gemini' && task.surface === 'Antigravity CLI'
   ? conversationPattern.exec(task.id)?.[1] : undefined;
@@ -84,8 +84,9 @@ function explain(text: string, fallback: string) {
   return fallback;
 }
 
-export function startAntigravityMessage(id: string, cwd: string, text: string, executable = 'agy') {
-  const child = spawn(executable, ['--conversation', id, '--input-format', 'stream-json', '--output-format', 'stream-json'], {
+export function startAntigravityMessage(id: string | undefined, cwd: string, text: string, executable = 'agy', model?: string) {
+  const child = spawn(executable, [...(id ? ['--conversation', id] : []), ...(model ? ['--model', model] : []),
+    '--input-format', 'stream-json', '--output-format', 'stream-json'], {
     cwd, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let accept!: (result: Result) => void;
@@ -94,10 +95,11 @@ export function startAntigravityMessage(id: string, cwd: string, text: string, e
   const done = new Promise<Result>(resolve => { finish = resolve; });
   const lines = createInterface({ input: child.stdout });
   let sent = false;
+  let conversationId = id;
   let diagnostic = '';
   let terminal: Result | undefined;
   const deadline = setTimeout(() => {
-    terminal = { state: 'rejected', detail: explain(diagnostic, 'Antigravity CLI 未能在限时内恢复原会话。') };
+    terminal = { state: 'rejected', detail: explain(diagnostic, 'Antigravity CLI 未能在限时内打开会话。') };
     accept(terminal);
     child.kill();
   }, RESTORE_TIMEOUT_MS);
@@ -117,22 +119,25 @@ export function startAntigravityMessage(id: string, cwd: string, text: string, e
     try { event = JSON.parse(line); } catch { return; }
     if (event?.event === 'init' && !sent && !terminal) {
       clearTimeout(deadline);
-      if (event.conversation_id !== id) {
-        terminal = { state: 'rejected', detail: 'Antigravity 未恢复指定会话，消息未发送。' };
+      if (typeof event.conversation_id !== 'string' || !conversationPattern.test('antigravity-cli:' + event.conversation_id)
+        || (id !== undefined && event.conversation_id !== id)) {
+        terminal = { state: 'rejected', detail: 'Antigravity 未确认目标会话，消息未发送。' };
         accept(terminal);
         child.kill();
         return;
       }
+      conversationId = event.conversation_id;
       sent = true;
       child.stdin.end(JSON.stringify({ event: 'user', message: { content: text } }) + '\n', () => {
-        if (!terminal) accept({ state: 'processing' });
+        if (!terminal) accept({ state: 'processing', ...(id ? {} : { conversationId }) });
       });
       return;
     }
     if (event?.event !== 'result') return;
     const result = event.result;
-    if (sent && result?.conversation_id === id && result.status === 'SUCCESS') terminal = { state: 'completed' };
-    else if (result?.conversation_id && result.conversation_id !== id) {
+    if (sent && result?.conversation_id === conversationId && result.status === 'SUCCESS') {
+      terminal = { state: 'completed', ...(id ? {} : { conversationId }) };
+    } else if (result?.conversation_id && result.conversation_id !== conversationId) {
       terminal = { state: sent ? 'unconfirmed' : 'rejected', detail: 'Antigravity 返回了不同的会话 ID。' };
     } else {
       terminal = { state: sent ? 'interrupted' : 'rejected', detail: explain(

@@ -90,6 +90,17 @@ test('desktop shows local tasks while connecting and combines them with each rem
   })).ok);
   assert.equal(calls.at(-1).options.headers.Origin, paired.origin);
 
+  const localLaunch = '/api/v2/session-launch/local/codex';
+  const pairedLaunch = '/api/v2/session-launch/pc/codex';
+  assert.equal((await (await fromBoard(pairedLaunch)).json()).url, collector + localLaunch);
+  assert.equal((await (await fromBoard(localLaunch)).json()).url, paired.origin + localLaunch);
+  assert.equal((await fromBoard(pairedLaunch, { method: 'POST', body: '{}' })).status, 403);
+  assert.ok((await fromBoard(pairedLaunch, {
+    method: 'POST', body: '{}',
+    headers: { Origin: board.origin, 'Content-Type': 'application/json', 'X-Agent-Lookout-Action': 'board-session-launch' },
+  })).ok);
+  assert.equal(calls.at(-1).url, collector + localLaunch);
+
   now += 3000;
   remoteSnapshot = Promise.resolve(new Response(null, { status: 503 }));
   const reconnecting = await snapshot();

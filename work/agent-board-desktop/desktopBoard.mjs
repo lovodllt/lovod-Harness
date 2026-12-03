@@ -59,7 +59,8 @@ function combine(snapshot, connection, synced) {
     ...item, online: online && item.online,
     reconnecting: ((reconnecting && item.online) || (recent && item.reconnecting)) || undefined,
     quotas: online && item.online ? item.quotas : undefined,
-  })), { ...device, online: true, reconnecting: undefined, quotas: snapshot.quotas }];
+    launchers: online && item.online ? item.launchers : undefined,
+  })), { ...device, online: true, reconnecting: undefined, quotas: snapshot.quotas, launchers: snapshot.launchers }];
   const quotas = Object.assign({}, ...devices.map(item => item.quotas));
   const tasks = [
     ...snapshot.tasks.map(task => ({ ...task, deviceId: device.id, deviceName: device.name, deviceOnline: true })),
@@ -154,7 +155,9 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         return;
       }
       const taskId = /^\/api\/v2\/tasks\/([^/]+)\//.exec(url.pathname)?.[1];
-      const remote = url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|'));
+      const launchTarget = /^\/api\/v2\/session-launch\/([^/]+)\/(codex|gemini|claude|dsh)$/.exec(url.pathname);
+      const localLaunch = !hub && launchTarget && launchTarget[1] === (connection?.id ?? 'local');
+      const remote = url.pathname.startsWith('/api/sync/') || (taskId && decodeURIComponent(taskId).includes('|')) || (launchTarget && !localLaunch);
       const destination = hub ?? (remote ? connection?.origin : collector);
       failure = remote ? '同步主机暂时不可用。' : '本机看板暂时不可用。';
       if (!destination) { json(response, 503, { error: failure }); return; }
@@ -167,7 +170,8 @@ export async function openDesktopBoard(collector, paired, request = fetch, { hub
         }
       }
       deadline = requestDeadline(requestTimeout, client.signal);
-      const result = await request(destination + url.pathname + url.search, {
+      const forwardedPath = localLaunch ? '/api/v2/session-launch/local/' + launchTarget[2] : url.pathname;
+      const result = await request(destination + forwardedPath + url.search, {
         method: incoming.method, headers, redirect: 'error', signal: deadline.signal,
         // Keep fetch cancellation on the stream adapter instead of its async-iterator wrapper.
         ...(post ? {

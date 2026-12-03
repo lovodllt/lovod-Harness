@@ -50,6 +50,33 @@ process.stdin.on('data', chunk => fs.writeFileSync('received.json', chunk));`, {
   }
 });
 
+test('Antigravity starts a new conversation with the selected native model', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-new-'));
+  const child = join(dir, 'fake-agy');
+  const id = randomUUID();
+  await writeFile(child, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('--conversation') || args[args.indexOf('--model') + 1] !== 'gemini-test-high') process.exit(2);
+console.log(JSON.stringify({event:'init',conversation_id:${JSON.stringify(id)}}));
+let prompt = '';
+process.stdin.on('data', chunk => prompt += chunk);
+process.stdin.on('end', () => {
+  fs.writeFileSync('received.json', prompt);
+  console.log(JSON.stringify({event:'result',result:{conversation_id:${JSON.stringify(id)},status:'SUCCESS'}}));
+});`, { mode: 0o700 });
+  try {
+    const execution = startAntigravityMessage(undefined, dir, '首条消息', child, 'gemini-test-high');
+    assert.deepEqual(await execution.started, { state: 'processing', conversationId: id });
+    assert.deepEqual(await execution.done, { state: 'completed', conversationId: id });
+    assert.deepEqual(JSON.parse(await readFile(join(dir, 'received.json'), 'utf8')), {
+      event: 'user', message: { content: '首条消息' },
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('Antigravity reports a TLS error during native conversation startup', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'board-agy-tls-'));
   const child = join(dir, 'fake-agy');

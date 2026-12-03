@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
 import { CodexRpcError, connectCodex, type CodexConnection, type CodexEvent, type RpcId } from './codexRpc.ts';
 import { display, messageDigest } from './traceFields.ts';
-import type { Task } from './types.ts';
+import type { SessionModel, Task } from './types.ts';
 
-type NativeThread = { id: string; model?: string; modelProvider?: string; canAcceptDirectInput?: boolean; status?: { type: string; activeFlags?: string[] } };
-type Model = { id: string; name: string };
+type NativeThread = { id: string; model?: string; modelProvider?: string; reasoningEffort?: string; canAcceptDirectInput?: boolean; status?: { type: string; activeFlags?: string[] } };
 type Option = { value: string; label: string; description?: string };
 type Question = { id: string; header?: string; text: string; options: Option[]; other: boolean; secret: boolean };
 type Prompt = { id: string; questions: Question[] };
@@ -98,22 +98,32 @@ export async function startCodexQueue(task: ControlTask, owned: ReadonlySet<stri
   finally { connection?.close(); }
 }
 
-const catalog = new Map<string, { until: number; promise: Promise<Model[]> }>();
+const catalog = new Map<string, { until: number; promise: Promise<SessionModel[]> }>();
+type NativeModel = { id?: string; model?: string; displayName?: string; hidden?: boolean; defaultReasoningEffort?: string;
+  supportedReasoningEfforts?: { reasoningEffort?: string }[] };
+export function codexModelOptions(rows: NativeModel[]) {
+  return rows.flatMap(row => {
+    const id = row.model || row.id;
+    if (!id || row.hidden) return [];
+    const efforts = [...new Set((Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []).flatMap(option =>
+      typeof option?.reasoningEffort === 'string' ? [option.reasoningEffort] : []))];
+    const defaultEffort = row.defaultReasoningEffort && efforts.includes(row.defaultReasoningEffort) ? row.defaultReasoningEffort : undefined;
+    return [{ id, name: row.displayName || id, efforts, defaultEffort }];
+  });
+}
+
 function readModels(connection: CodexConnection, provider?: string) {
   const key = provider ?? '';
   const cached = catalog.get(key);
   if (cached && cached.until > Date.now()) return cached.promise;
   const promise = (async () => {
-    const models = new Map<string, Model>();
+    const models = new Map<string, SessionModel>();
     let cursor: string | undefined;
     for (let page = 0; page < 3; page++) {
       const list = await connection.request<{
-        data?: { id?: string; model?: string; displayName?: string; hidden?: boolean }[]; nextCursor?: string
+        data?: NativeModel[]; nextCursor?: string
       }>('model/list', { modelProvider: provider, limit: 100, cursor });
-      for (const row of list?.data ?? []) {
-        const id = row.model || row.id;
-        if (id && !row.hidden) models.set(id, { id, name: row.displayName || id });
-      }
+      for (const model of codexModelOptions(list?.data ?? [])) models.set(model.id, model);
       if (!list?.nextCursor || list.nextCursor === cursor) break;
       cursor = list.nextCursor;
     }
@@ -121,6 +131,37 @@ function readModels(connection: CodexConnection, provider?: string) {
   })().catch(error => { catalog.delete(key); throw error; });
   catalog.set(key, { until: Date.now() + 60_000, promise });
   return promise;
+}
+
+export async function codexLaunchModels() {
+  const connection = await connectCodex();
+  try { return await readModels(connection); }
+  finally { connection.close(); }
+}
+
+export async function startCodexSession(message: { id: string; text: string; model?: string; effort?: string },
+  connect = connectCodex) {
+  const connection = await connect();
+  try {
+    const created = await connection.request<{ thread?: { id?: string } }>('thread/start', {
+      cwd: homedir(), model: message.model, config: message.effort ? { model_reasoning_effort: message.effort } : undefined,
+    }, 8000);
+    const threadId = created?.thread?.id;
+    if (!threadId || !knownThread.test('codex:' + threadId)) throw new Error('Codex did not confirm the new thread');
+    const taskId = 'codex:' + threadId;
+    try {
+      const result = await connection.request<{ turn?: { id?: string } }>('turn/start', {
+        threadId, model: message.model, effort: message.effort, clientUserMessageId: message.id,
+        input: [{ type: 'text', text: message.text, text_elements: [] }],
+      }, 8000);
+      if (!result?.turn?.id) throw new Error('Codex did not confirm the first turn');
+      return { state: 'started', taskId } as const;
+    } catch (error) {
+      return error instanceof CodexRpcError
+        ? { state: 'rejected', taskId, detail: '会话已建立，Codex 没有接收首条消息。' } as const
+        : { state: 'unconfirmed', taskId, detail: '会话已建立，暂未收到首条消息的回执。' } as const;
+    }
+  } finally { connection.close(); }
 }
 
 function userQuestions(raw: unknown): Question[] {
@@ -195,6 +236,7 @@ export async function codexControls(task: ControlTask) {
     ]);
     return {
       model: thread.model ?? undefined,
+      effort: thread.reasoningEffort ?? undefined,
       models,
       canChangeModel: models.length > 0 && (status === 'active' || status === 'idle' || (status === 'notLoaded' && canResume(task))),
       modelOnSend: status === 'notLoaded',
@@ -212,20 +254,31 @@ export async function codexControls(task: ControlTask) {
   }
 }
 
-export async function switchCodexModel(task: ControlTask, model: unknown) {
+export async function switchCodexModel(task: ControlTask, model: unknown, effort?: unknown) {
   const id = toThread(task);
-  if (!id || typeof model !== 'string' || !model) throw new CodexControlError('请选择有效的 Codex 模型。', 400);
+  if (!id || typeof model !== 'string' || !model || (effort !== undefined && (typeof effort !== 'string' || !effort))) {
+    throw new CodexControlError('请选择有效的 Codex 模型和思考强度。', 400);
+  }
   try {
     const connection = await acquire(id).connection;
     const thread = await readThread(connection, id);
     if (thread.status?.type !== 'active' && thread.status?.type !== 'idle') {
       throw new CodexControlError('会话不在共享 Codex 服务中，请刷新后选择模型。');
     }
-    if (!(await readModels(connection, thread.modelProvider)).some(item => item.id === model)) {
+    const selected = (await readModels(connection, thread.modelProvider)).find(item => item.id === model);
+    if (!selected) {
       throw new CodexControlError('该模型已不在当前 Codex 提供方的可用列表中。');
     }
-    if (model !== thread.model) await connection.request('thread/settings/update', { threadId: id, model });
-    return { model };
+    if (typeof effort === 'string' && !selected.efforts?.includes(effort)) {
+      throw new CodexControlError('所选模型不支持此思考强度。', 400);
+    }
+    const nextEffort = typeof effort === 'string' ? effort : model !== thread.model
+      ? (thread.reasoningEffort && selected.efforts?.includes(thread.reasoningEffort) ? thread.reasoningEffort : selected.defaultEffort)
+      : thread.reasoningEffort;
+    if (model !== thread.model || nextEffort !== thread.reasoningEffort) {
+      await connection.request('thread/settings/update', { threadId: id, model, effort: nextEffort });
+    }
+    return { model, effort: nextEffort };
   } catch (error) {
     if (error instanceof CodexControlError) throw error;
     throw new CodexControlError('Codex 暂未确认模型切换，请刷新后重试。');
@@ -269,7 +322,7 @@ export async function answerCodexQuestion(task: ControlTask, body: { questionId?
 
 type NativeMessage = {
   text: string; images: string[]; requestId: string; mode: 'queue' | 'resume' | 'steer' | 'answer';
-  model?: string; mayResume: boolean; expectedTurnId?: string;
+  model?: string; effort?: string; mayResume: boolean; expectedTurnId?: string;
 };
 export async function sendNativeCodexMessage(threadId: string, message: NativeMessage, connect = connectCodex) {
   let connection: CodexConnection | undefined;
@@ -304,16 +357,24 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
       if (result?.turnId !== expectedTurnId) throw new Error('Codex did not confirm the expected turn');
       return { state: 'steered', turnId: expectedTurnId } as const;
     }
-    if (message.model && message.model !== thread.model) {
+    if ((message.model && message.model !== thread.model) || (message.effort && message.effort !== thread.reasoningEffort)) {
+      const model = message.model ?? thread.model;
       const models = await readModels(connection, thread.modelProvider);
-      if (!models.some(model => model.id === message.model)) return { state: 'rejected', detail: '该模型已不在当前 Codex 提供方的可用列表中。' } as const;
+      const selected = models.find(item => item.id === model);
+      if (!selected) return { state: 'rejected', detail: '该模型已不在当前 Codex 提供方的可用列表中。' } as const;
+      if (message.effort && !selected.efforts?.includes(message.effort)) {
+        return { state: 'rejected', detail: '所选模型不支持此思考强度。' } as const;
+      }
+      const pickedEffort = message.effort ?? (thread.reasoningEffort && selected.efforts?.includes(thread.reasoningEffort)
+        ? thread.reasoningEffort : selected.defaultEffort);
       if (status === 'notLoaded') {
         if (!message.mayResume || message.mode !== 'resume') {
-          return { state: 'rejected', detail: '会话由另一客户端运行，请在原客户端切换模型。' } as const;
+          return { state: 'rejected', detail: '会话由另一客户端运行，请在原客户端修改模型设置。' } as const;
         }
-        await connection.request('thread/resume', { threadId, excludeTurns: true, model: message.model });
+        await connection.request('thread/resume', { threadId, excludeTurns: true, model,
+          ...(pickedEffort ? { config: { model_reasoning_effort: pickedEffort } } : {}) });
       } else {
-        await connection.request('thread/settings/update', { threadId, model: message.model });
+        await connection.request('thread/settings/update', { threadId, model, ...(pickedEffort ? { effort: pickedEffort } : {}) });
       }
     }
     attempted = true;
@@ -341,7 +402,7 @@ export async function sendNativeCodexMessage(threadId: string, message: NativeMe
       : { state: 'unconfirmed', detail: '未收到引导回执，请先查看原会话。' } as const;
     if (error instanceof CodexRpcError || !attempted) return {
       state: 'rejected',
-      detail: message.model ? 'Codex 未接受本次模型或消息设置。' : '本机 Codex 未接受这条消息。',
+      detail: message.model || message.effort ? 'Codex 未接受本次模型或思考强度设置。' : '本机 Codex 未接受这条消息。',
     } as const;
     return { state: 'unconfirmed', detail: '未收到 Codex 的发送回执，请先查看原会话。' } as const;
   } finally {

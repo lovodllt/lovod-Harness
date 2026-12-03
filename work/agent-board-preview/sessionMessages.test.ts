@@ -276,7 +276,9 @@ test('Antigravity queue survives reopening and sends in order only after the act
   const agy = {
     available: async () => true,
     workspace: async () => dir,
-    start(_id: string, _cwd: string, text: string) {
+    models: async () => [{ id: 'gemini-test', name: 'Gemini Test', efforts: ['low', 'high'], defaultEffort: 'low' }],
+    start(_id: string, _cwd: string, text: string, model?: string) {
+      assert.equal(model, text === '第二条' ? 'gemini-test-high' : undefined);
       sent.push(text);
       return {
         started: Promise.resolve({ state: 'processing' } as const),
@@ -286,12 +288,13 @@ test('Antigravity queue survives reopening and sends in order only after the act
   };
   const writable = { ...task, status: 'idle' } as const;
   const first = { requestId: randomUUID(), mode: 'queue', text: '第一条' };
-  const second = { requestId: randomUUID(), mode: 'queue', text: '第二条' };
+  const second = { requestId: randomUUID(), mode: 'queue', text: '第二条', model: 'gemini-test', effort: 'high' };
   const messages = createSessionMessages(path, undefined, undefined, agy);
   const reopened = createSessionMessages(path, undefined, undefined, agy);
   try {
     assert.equal((await messages.list(task)).mode, 'queue');
     assert.equal((await messages.submit(task, first)).state, 'queued');
+    await assert.rejects(messages.submit(task, { ...second, effort: 'medium' }), /已不可用/);
     assert.equal((await messages.submit(task, second)).state, 'queued');
     await messages.dispatchReady([task]);
     assert.deepEqual(sent, []);

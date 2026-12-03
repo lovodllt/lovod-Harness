@@ -9,9 +9,10 @@ import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
 import {
-  boardOrigin, compactSnapshot, limitedBytes, requestTask, taskRoute,
+  boardOrigin, compactSnapshot, limitedBytes, requestTask, sessionLaunchRoute, taskRoute,
   SYNC_MAX_BODY, SYNC_MAX_FRAME, SYNC_ONLINE_MS, SYNC_POLL_MS, SYNC_SOCKET_PATH, TASK_STATUSES, SyncError,
   SYNC_DEVICE_REMOVED, SYNC_HEARTBEAT_MS, SYNC_PAIRING_REJECTED, SYNC_RECONNECTING_MS,
+  SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER,
   type BoardReply, type BoardRequest, type DeviceStatus,
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
@@ -135,6 +136,7 @@ function mutation(request: IncomingMessage, incoming: string, header: string, ex
 function aggregate() {
   const devices = deviceList().map(device => ({
     ...device, quotas: device.online ? compactQuotas(observed.get(device.id)?.snapshot.quotas) : undefined,
+    launchers: device.online ? observed.get(device.id)?.snapshot.launchers : undefined,
   }));
   const quotas = devices.reduceRight<ToolQuotas>((merged, device) => Object.assign(merged, device.quotas), {});
   const tools = new Map<string, Snapshot['tools'][number]>();
@@ -202,6 +204,30 @@ function rewriteChatImages(data: unknown, native: string, visibleId: string) {
     }
   }
   return value;
+}
+
+async function forwardSessionLaunch(request: IncomingMessage, response: ServerResponse, url: URL, incoming: string) {
+  const route = sessionLaunchRoute(url.pathname + url.search);
+  if (!route) return false;
+  if (!online(route.device)) throw new SyncError(503, '这台电脑离线。');
+  if (request.method !== 'GET' && request.method !== 'POST') throw new SyncError(405, '此操作不支持当前请求。');
+  const readingReceipt = request.method === 'GET' && url.searchParams.has('requestId');
+  if (!readingReceipt && !observed.get(route.device)?.snapshot.launchers?.includes(route.tool)) {
+    throw new SyncError(409, '这台电脑暂不支持从看板启动此工具。');
+  }
+  let raw: string | undefined;
+  if (request.method === 'POST') {
+    mutation(request, incoming, 'x-agent-lookout-action', SESSION_LAUNCH_HEADER);
+    raw = (await limitedBytes(request.iterator({ destroyOnReturn: false }), SESSION_LAUNCH_BODY_LIMIT)).toString('utf8');
+  }
+  const send: BoardRequest = { path: '/api/v2/session-launch/local/' + route.tool + route.search, method: request.method, body: raw };
+  const controller = new AbortController();
+  response.on('close', () => controller.abort());
+  const reply = route.device === 'local' ? await requestTask(origin, send, controller.signal) : await remoteRequest(route.device, send, controller.signal);
+  const data = JSON.parse(Buffer.from(reply.body, 'base64').toString('utf8'));
+  if (typeof data?.taskId === 'string') data.taskId = route.device + '|' + data.taskId;
+  json(response, reply.status, data);
+  return true;
 }
 
 async function forwardTask(request: IncomingMessage, response: ServerResponse, url: URL, incoming: string, readOnly: boolean) {
@@ -330,6 +356,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, viewHos
       connections.get(remove[1])?.socket.close(1008, SYNC_DEVICE_REMOVED);
       json(response, 200, { devices: deviceList() }); return;
     }
+    if (await forwardSessionLaunch(request, response, url, incoming)) return;
     if (await forwardTask(request, response, url, incoming, false)) return;
     await localFile(request, response, url.pathname, incoming);
   } catch (error) {

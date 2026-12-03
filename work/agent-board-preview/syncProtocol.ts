@@ -15,7 +15,7 @@ export const TASK_STATUSES: TaskStatus[] = ['needs-you', 'working', 'failed', 'i
 const tools = new Set<ToolId>(['codex', 'claude', 'gemini', 'dsh']);
 const label = (value: unknown, length = 240) => typeof value === 'string' ? value.slice(0, length) : undefined;
 
-export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas };
+export type DeviceStatus = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
 export type BoardRequest = { path: string; method: 'GET' | 'POST'; body?: string };
 export type BoardReply = { status: number; type: string; body: string };
 
@@ -50,6 +50,16 @@ export function taskRoute(path: string) {
   } catch { return; }
 }
 
+export const SESSION_LAUNCH_HEADER = 'board-session-launch';
+export const SESSION_LAUNCH_BODY_LIMIT = 64 * 1024;
+
+export function sessionLaunchRoute(path: string) {
+  const url = new URL(path, 'http://127.0.0.1');
+  if (!path.startsWith('/') || path.startsWith('//') || url.host !== '127.0.0.1') return;
+  const match = /^\/api\/v2\/session-launch\/(local|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/(codex|gemini|claude|dsh)$/.exec(url.pathname);
+  if (match) return { device: match[1], tool: match[2] as ToolId, search: url.search };
+}
+
 export async function limitedBytes(source: AsyncIterable<Uint8Array>, limit = SYNC_MAX_BODY) {
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -63,19 +73,23 @@ export async function limitedBytes(source: AsyncIterable<Uint8Array>, limit = SY
 
 export async function requestTask(origin: string, request: BoardRequest, signal?: AbortSignal): Promise<BoardReply> {
   const route = taskRoute(request.path);
-  if (!route || (request.method !== 'GET' && (request.method !== 'POST' || route.detail !== 'messages'))) {
+  const launch = sessionLaunchRoute(request.path);
+  const localLaunch = launch?.device === 'local';
+  if ((!route && !localLaunch) || (request.method !== 'GET' && (request.method !== 'POST' || (!localLaunch && route?.detail !== 'messages')))) {
     throw new SyncError(404, '未识别的会话操作。');
   }
   const headers: Record<string, string> = {};
   if (request.method === 'POST') {
-    if (typeof request.body !== 'string' || Buffer.byteLength(request.body) > SYNC_MAX_BODY) throw new SyncError(413, '消息太大。');
+    if (typeof request.body !== 'string' || Buffer.byteLength(request.body) > (localLaunch ? SESSION_LAUNCH_BODY_LIMIT : SYNC_MAX_BODY)) throw new SyncError(413, '消息太大。');
     Object.assign(headers, {
       Origin: origin, 'Sec-Fetch-Site': 'same-origin', 'Content-Type': 'application/json',
-      'X-Agent-Lookout-Action': 'board-session-message',
+      'X-Agent-Lookout-Action': localLaunch ? SESSION_LAUNCH_HEADER : 'board-session-message',
     });
   }
   const timeout = AbortSignal.timeout(13_000);
-  const url = new URL('/api/v2/tasks/' + encodeURIComponent(route.id) + '/' + route.detail + route.search, origin);
+  const path = localLaunch ? '/api/v2/session-launch/local/' + launch.tool + launch.search
+    : '/api/v2/tasks/' + encodeURIComponent(route!.id) + '/' + route!.detail + route!.search;
+  const url = new URL(path, origin);
   const response = await fetch(url, {
     method: request.method, headers, body: request.method === 'POST' ? request.body : undefined,
     redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -120,5 +134,6 @@ export function compactSnapshot(raw: unknown): Snapshot {
     })),
     tasks,
     quotas: compactQuotas(source.quotas),
+    launchers: Array.isArray(source.launchers) ? [...tools].filter(tool => source.launchers!.includes(tool)) : undefined,
   };
 }
