@@ -10,7 +10,7 @@ import type { DictationStatus } from "../dictation";
 import type { Live } from "../api";
 import type { UserMessageLimit } from "../sessionPreferences";
 
-function NowCard({ task, now }: { task: Task; now: number }) {
+function NowCard({ task, turn, now }: { task: Task; turn?: Task["turn"]; now: number }) {
   const cur = task.current;
   return (
     <div className={`card now st-${task.status}`}>
@@ -48,12 +48,12 @@ function NowCard({ task, now }: { task: Task; now: number }) {
       )}
 
       <div className="now-foot">
-        {task.turn && (
+        {turn && (
           <span>
-            {task.turn.index ? `第 ${task.turn.index} 轮 · ` : "本轮 · "}
-            {task.turn.endedAt
-              ? `用时 ${duration(task.turn.endedAt - task.turn.startedAt)}，${ago(task.turn.endedAt, now)}结束`
-              : `已进行 ${duration(now - task.turn.startedAt)}`}
+            {turn.index ? `第 ${turn.index} 轮 · ` : "本轮 · "}
+            {turn.endedAt
+              ? `用时 ${duration(turn.endedAt - turn.startedAt)}，${ago(turn.endedAt, now)}结束`
+              : `已进行 ${duration(now - turn.startedAt)}`}
           </span>
         )}
         {task.statusBasis && <span className="basis" title={task.statusBasis}><Info size={11} />{task.statusBasis}</span>}
@@ -81,14 +81,13 @@ function PlanCard({ task }: { task: Task }) {
   );
 }
 
-function StatsCard({ task, fileCount }: { task: Task; fileCount: number }) {
-  const s = task.stats;
+function StatsCard({ stats: s, tokens, fileCount }: { stats?: Task["stats"]; tokens?: Task["tokens"]; fileCount?: number }) {
   const items = [
-    { icon: Terminal, label: "命令", value: s.commands, sub: s.commandsFailed ? `${s.commandsFailed} 失败` : undefined, bad: s.commandsFailed > 0 },
+    { icon: Terminal, label: "命令", value: s?.commands, sub: s?.commandsFailed ? `${s.commandsFailed} 失败` : undefined, bad: !!s?.commandsFailed },
     { icon: FileDiff, label: "文件", value: fileCount },
-    { icon: Puzzle, label: "工具", value: s.toolCalls },
-    { icon: Globe, label: "检索", value: s.searches },
-    { icon: Bot, label: "子 Agent", value: s.subagents },
+    { icon: Puzzle, label: "工具", value: s?.toolCalls },
+    { icon: Globe, label: "检索", value: s?.searches },
+    { icon: Bot, label: "子 Agent", value: s?.subagents },
   ];
   return (
     <div className="card">
@@ -97,21 +96,21 @@ function StatsCard({ task, fileCount }: { task: Task; fileCount: number }) {
         {items.map((it) => (
           <div key={it.label} className={`stat${it.value ? "" : " zero"}`}>
             <it.icon size={13} />
-            <b>{it.value}</b>
+            <b>{it.value ?? "—"}</b>
             <span>{it.label}</span>
             {it.sub && <em className={it.bad ? "c-failed" : ""}>{it.sub}</em>}
           </div>
         ))}
       </div>
-      {task.tokens && (
+      {tokens && (
         <div className="tokens">
           <Coins size={12} />
-          <span>输入 {compactNumber(task.tokens.input)}</span>
-          <span>输出 {compactNumber(task.tokens.output)}</span>
-          {task.tokens.contextPct != null && (
+          <span>输入 {compactNumber(tokens.input)}</span>
+          <span>输出 {compactNumber(tokens.output)}</span>
+          {tokens.contextPct != null && (
             <span className="ctx" title="上下文占用">
-              上下文 <span className="ctx-bar"><i style={{ width: `${Math.min(100, task.tokens.contextPct)}%` }} className={task.tokens.contextPct > 80 ? "hot" : ""} /></span>
-              {Math.round(task.tokens.contextPct)}%
+              上下文 <span className="ctx-bar"><i style={{ width: `${Math.min(100, tokens.contextPct)}%` }} className={tokens.contextPct > 80 ? "hot" : ""} /></span>
+              {Math.round(tokens.contextPct)}%
             </span>
           )}
         </div>
@@ -151,10 +150,18 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
   parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void; openChat?: boolean;
 }) {
   const selectedTimeline = timeline.data?.id === task.id ? timeline.data : undefined;
+  const round = selectedTimeline?.roundStats;
   const details = selectedTimeline?.fileChanges;
-  const currentFiles = details && (task.turn?.startedAt === undefined || details.turnStartedAt === task.turn.startedAt) ? details : undefined;
-  const files = task.files ?? currentFiles?.files;
-  const fileCount = task.files ? task.stats.filesChanged : currentFiles?.total ?? task.stats.filesChanged;
+  const taskTurn = task.turn?.startedAt;
+  const timelineTurn = round?.turn?.startedAt;
+  const newestRound = round && ((timelineTurn ?? 0) > (taskTurn ?? 0)
+    || (timelineTurn === taskTurn && round.updatedAt >= task.updatedAt)) ? round : undefined;
+  const currentFiles = details && (newestRound || (!round && (taskTurn === undefined || details.turnStartedAt === taskTurn))) ? details : undefined;
+  const depth = newestRound?.depth ?? task.depth;
+  const stats = newestRound?.stats ?? (task.depth === "session-only" ? undefined : task.stats);
+  const tokens = newestRound ? newestRound.tokens : task.tokens;
+  const files = newestRound ? currentFiles?.files : task.files ?? currentFiles?.files;
+  const fileCount = !newestRound && task.files ? stats?.filesChanged : currentFiles?.total ?? stats?.filesChanged;
   return (
     <article className="detail">
       <header className="detail-head">
@@ -166,7 +173,7 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
             <span>{TOOL_META[task.tool].name} · {task.surface}</span>
             {task.deviceName && <span className={`task-device${task.deviceOnline === false ? " off" : ""}`}>{task.deviceName}{task.deviceReconnecting ? " · 重连中" : task.deviceOnline === false ? " · 离线" : ""}</span>}
             {task.cwd && <span className="dh-cwd" title={task.cwd}><FolderOpen size={12} />{task.cwd}</span>}
-            <span className={`depth depth-${task.depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[task.depth]}</span>
+            <span className={`depth depth-${depth}`} title="该任务能读到的数据深度">{DEPTH_LABEL[depth]}</span>
             <span className="muted">更新于 {ago(task.updatedAt, now)}</span>
           </div>
           {parentTask && <button type="button" className="parent-session-link" title={parentTask.title}
@@ -179,7 +186,7 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
 
       <div className="detail-body">
         <div className="overview">
-          <NowCard task={task} now={now} />
+          <NowCard task={task} turn={newestRound?.turn ?? task.turn} now={now} />
           <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} voiceInput={voiceInput} openInitially={openChat} />
           {relatedTasks.length > 0 && <details className="card related-sessions-card">
             <summary><GitFork size={14} />关联会话 <span>{relatedTasks.length}</span><ChevronRight size={14} className="related-sessions-disclosure" /></summary>
@@ -195,9 +202,9 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
             </ul>
           </details>}
           <PlanCard task={task} />
-          <StatsCard task={task} fileCount={fileCount} />
-          <FilesCard files={files} total={fileCount} />
-          {task.depth === "session-only" && !timeline.loading && !details && !selectedTimeline?.steps.length && (
+          <StatsCard stats={stats} tokens={tokens} fileCount={fileCount} />
+          <FilesCard files={files} total={fileCount ?? 0} />
+          {depth === "session-only" && !timeline.loading && !details && !selectedTimeline?.steps.length && (
             <div className="card hint">
               <Info size={13} /> 这个工具目前只能读到会话级状态，暂时拿不到命令、文件等执行细节。
             </div>

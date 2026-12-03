@@ -98,6 +98,7 @@ export type SessionLaunchReceipt = { id: string; state: "starting" | "started" |
 export type Timeline = {
   id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean;
   fileChanges?: { files: NonNullable<Task["files"]>; total: number; turnStartedAt?: number };
+  roundStats?: Pick<Task, "depth" | "stats" | "tokens" | "turn" | "updatedAt">;
 };
 
 export type MessageMode = "queue" | "resume";
