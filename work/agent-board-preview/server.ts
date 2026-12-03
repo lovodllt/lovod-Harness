@@ -15,6 +15,7 @@ import { createSessionMessages, SessionMessageError, type MessageEvents } from '
 import { parseTimelineBytes } from './timelineBudget.ts';
 import { readCodexQuota } from './codexQuota.ts';
 import { readStatuslineQuotas } from './statuslineQuota.ts';
+import { readGeminiSubscription } from './statuslineQuotaBridge.mjs';
 import { readAntigravityQuota } from './antigravityQuota.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
@@ -41,6 +42,7 @@ let snapshotJson: string | undefined;
 let codexQuota: SubscriptionQuota | undefined;
 let nextCodexCheck = 0;
 let geminiQuota: SubscriptionQuota | undefined;
+let geminiSubscription: string | undefined;
 let nextGeminiCheck = 0;
 let quotas: ToolQuotas | undefined;
 let launchers: ToolId[] | undefined;
@@ -60,16 +62,25 @@ async function refreshLaunchers() {
 }
 
 async function checkGeminiQuota(statusline?: SubscriptionQuota) {
-  if (!statusline) {
+  const subscription = await readGeminiSubscription() ?? (statusline ? 'legacy-statusline' : undefined);
+  if (subscription !== geminiSubscription) {
+    geminiSubscription = subscription;
     geminiQuota = undefined;
     nextGeminiCheck = 0;
-    return;
   }
+  if (!subscription) return;
   if (Date.now() >= nextGeminiCheck) {
     nextGeminiCheck = Date.now() + 5 * 60_000;
     geminiQuota = await readAntigravityQuota(true).catch(() => undefined) ?? geminiQuota;
   }
-  return geminiQuota && geminiQuota.updatedAt > statusline.updatedAt ? geminiQuota : statusline;
+  const fresh = compactQuotas({ gemini: geminiQuota })?.gemini;
+  if (!fresh || !statusline) return fresh ?? statusline;
+  const [newer, older] = fresh.updatedAt > statusline.updatedAt ? [fresh, statusline] : [statusline, fresh];
+  return {
+    ...newer,
+    fiveHour: newer.fiveHour ?? older.fiveHour,
+    weekly: newer.weekly ?? older.weekly,
+  };
 }
 
 async function refreshQuotas() {

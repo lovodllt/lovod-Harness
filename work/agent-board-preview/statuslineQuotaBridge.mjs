@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const cacheName = 'lovod-lookout-quota.json';
 const maxAgeWithoutReset = 20 * 60_000;
+const geminiSubscriptionAge = 24 * 60 * 60_000;
 const settingsLimit = 1024 * 1024;
 const providers = ['gemini', 'claude'];
 const antigravityPlans = new Set([
@@ -15,6 +16,19 @@ const antigravityPlans = new Set([
 
 const record = value => value != null && typeof value === 'object' && !Array.isArray(value);
 const percentage = (value, max = 100) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= max;
+const geminiPlan = payload => typeof payload?.plan_tier === 'string' ? payload.plan_tier.toLowerCase().trim() : '';
+
+function verifiedSubscription(data, now) {
+  const proof = data?.subscription;
+  if (record(proof) && Number.isSafeInteger(proof.verifiedAt) && proof.verifiedAt > 0
+    && proof.verifiedAt <= now + 30_000 && now - proof.verifiedAt < geminiSubscriptionAge
+    && typeof proof.id === 'string' && typeof proof.salt === 'string') return proof;
+}
+
+function accountFingerprint(payload, salt) {
+  const address = typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : '';
+  if (address) return createHash('sha256').update(salt + '\0' + address).digest('hex');
+}
 
 export function statuslineHome(provider, env = process.env, home = homedir()) {
   return provider === 'gemini'
@@ -49,8 +63,7 @@ export function parseStatuslineQuota(provider, payload, now = Date.now(), env = 
   if (!record(payload) || blockedEnvironment(provider, env)) return;
   const quota = { updatedAt: now };
   if (provider === 'gemini') {
-    const plan = typeof payload.plan_tier === 'string' ? payload.plan_tier.toLowerCase().trim() : '';
-    if (payload.product !== 'antigravity' || !antigravityPlans.has(plan) || !record(payload.quota)) return;
+    if (payload.product !== 'antigravity' || !antigravityPlans.has(geminiPlan(payload)) || !record(payload.quota)) return;
     for (const [bucketId, bucket] of Object.entries(payload.quota)) {
       const kind = geminiWindow(bucketId);
       if (!kind || !record(bucket) || bucket.disabled || !percentage(bucket.remaining_fraction, 1)) continue;
@@ -99,7 +112,7 @@ async function atomicWrite(path, text) {
   }
 }
 
-export async function readStatuslineQuotaFile(provider, now = Date.now(), env = process.env) {
+async function readQuotaData(provider, now, env) {
   if (blockedEnvironment(provider, env)) return;
   const home = statuslineHome(provider, env);
   try {
@@ -107,29 +120,57 @@ export async function readStatuslineQuotaFile(provider, now = Date.now(), env = 
     if (!record(data) || !Number.isSafeInteger(data.updatedAt) || data.updatedAt <= 0 || data.updatedAt > now + 30_000) return;
     const settings = await readSettings(home);
     if (!record(settings) || blockedSettings(provider, settings)) return;
-    const quota = { updatedAt: data.updatedAt };
-    for (const kind of ['fiveHour', 'weekly']) {
-      const window = data[kind];
-      if (!record(window) || !percentage(window.remainingPct)) continue;
-      if (window.resetsAt == null ? now - data.updatedAt > maxAgeWithoutReset
-        : !Number.isSafeInteger(window.resetsAt) || window.resetsAt <= now) continue;
-      quota[kind] = { remainingPct: window.remainingPct, ...(window.resetsAt != null ? { resetsAt: window.resetsAt } : {}) };
-    }
-    if (quota.fiveHour || quota.weekly) return quota;
+    return data;
   } catch { /* A missing or unreadable local status line sample leaves the icon plain. */ }
+}
+
+export async function readGeminiSubscription(now = Date.now(), env = process.env) {
+  return verifiedSubscription(await readQuotaData('gemini', now, env), now)?.id;
+}
+
+export async function readStatuslineQuotaFile(provider, now = Date.now(), env = process.env) {
+  const data = await readQuotaData(provider, now, env);
+  if (!data || (provider === 'gemini' && data.subscription && !verifiedSubscription(data, now))) return;
+  const quota = { updatedAt: data.updatedAt };
+  for (const kind of ['fiveHour', 'weekly']) {
+    const window = data[kind];
+    if (!record(window) || !percentage(window.remainingPct)) continue;
+    if (window.resetsAt == null ? now - data.updatedAt > maxAgeWithoutReset
+      : !Number.isSafeInteger(window.resetsAt) || window.resetsAt <= now) continue;
+    quota[kind] = { remainingPct: window.remainingPct, ...(window.resetsAt != null ? { resetsAt: window.resetsAt } : {}) };
+  }
+  if (quota.fiveHour || quota.weekly) return quota;
 }
 
 export async function writeStatuslineQuota(provider, payload, now = Date.now(), env = process.env) {
   const home = statuslineHome(provider, env);
   const path = join(home, cacheName);
   const settings = await readSettings(home);
-  const quota = record(settings) && !blockedSettings(provider, settings)
-    ? parseStatuslineQuota(provider, payload, now, env) : undefined;
+  const allowed = record(settings) && !blockedSettings(provider, settings) && !blockedEnvironment(provider, env);
+  const quota = allowed ? parseStatuslineQuota(provider, payload, now, env) : undefined;
+  const old = await readJson(path, 1024).catch(() => undefined);
+  if (provider === 'gemini' && allowed && payload?.product === 'antigravity') {
+    const plan = geminiPlan(payload);
+    const previous = verifiedSubscription(old, now);
+    const salt = previous?.salt ?? randomUUID();
+    const account = accountFingerprint(payload, salt);
+    const sameAccount = previous && (account ? account === previous.account : !previous.account);
+    // Authentication and quotas can arrive on separate status-line updates.
+    if (!plan && ((account && sameAccount) || (!account && ['initializing', 'authenticating'].includes(payload.agent_state)))) return;
+    if (antigravityPlans.has(plan)) {
+      if (sameAccount && now >= old.updatedAt && now - previous.verifiedAt < 60_000
+        && (!quota || (JSON.stringify(old.fiveHour) === JSON.stringify(quota.fiveHour)
+          && JSON.stringify(old.weekly) === JSON.stringify(quota.weekly)))) return;
+      const subscription = { id: sameAccount ? previous.id : randomUUID(), salt, account, verifiedAt: now };
+      const windows = quota ?? (sameAccount ? { updatedAt: old.updatedAt, fiveHour: old.fiveHour, weekly: old.weekly } : { updatedAt: now });
+      await atomicWrite(path, JSON.stringify({ ...windows, subscription }));
+      return;
+    }
+  }
   if (!quota) {
     await rm(path, { force: true });
     return;
   }
-  const old = await readJson(path, 1024).catch(() => undefined);
   if (record(old) && now >= old.updatedAt && now - old.updatedAt < 60_000
     && JSON.stringify(old.fiveHour) === JSON.stringify(quota.fiveHour)
     && JSON.stringify(old.weekly) === JSON.stringify(quota.weekly)) return;

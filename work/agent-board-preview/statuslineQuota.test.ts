@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseStatuslineQuota, setupStatuslineQuota, writeStatuslineQuota } from './statuslineQuotaBridge.mjs';
+import { parseStatuslineQuota, readGeminiSubscription, setupStatuslineQuota, writeStatuslineQuota } from './statuslineQuotaBridge.mjs';
 import { readStatuslineQuotas } from './statuslineQuota.ts';
 
 const now = Date.parse('2026-12-02T06:00:00Z');
@@ -46,7 +46,7 @@ test('Claude uses remaining percentages from subscription rolling windows and om
   assert.equal(parseStatuslineQuota('claude', { rate_limits: { five_hour: { used_percentage: -3 } } }, now, {}), undefined);
 });
 
-test('Status line caches keep only metrics and expire each quota at its own reset', async t => {
+test('Status line caches keep sanitized metrics and expire each quota at its own reset', async t => {
   const geminiDir = await mkdtemp(join(tmpdir(), 'board-statusline-gemini-'));
   const claudeDir = await mkdtemp(join(tmpdir(), 'board-statusline-claude-'));
   t.after(() => Promise.all([geminiDir, claudeDir].map(path => rm(path, { recursive: true, force: true }))));
@@ -55,8 +55,10 @@ test('Status line caches keep only metrics and expire each quota at its own rese
     writeStatuslineQuota('gemini', gemini, now, env),
     writeStatuslineQuota('claude', claude, now, env),
   ]);
-  const cached = JSON.parse(await readFile(join(geminiDir, 'lovod-lookout-quota.json'), 'utf8'));
-  assert.deepEqual(Object.keys(cached).sort(), ['fiveHour', 'updatedAt', 'weekly']);
+  const text = await readFile(join(geminiDir, 'lovod-lookout-quota.json'), 'utf8');
+  const cached = JSON.parse(text);
+  assert.deepEqual(Object.keys(cached).sort(), ['fiveHour', 'subscription', 'updatedAt', 'weekly']);
+  assert.ok(!text.includes(gemini.email));
   assert.deepEqual(Object.keys(await readStatuslineQuotas(now, env)).sort(), ['claude', 'gemini']);
   await writeFile(join(claudeDir, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://relay.example.test' } }));
   assert.deepEqual(Object.keys(await readStatuslineQuotas(now, env)), ['gemini']);
@@ -64,12 +66,37 @@ test('Status line caches keep only metrics and expire each quota at its own rese
     gemini: { updatedAt: now, weekly: { remainingPct: 75, resetsAt: reset } },
   });
   assert.deepEqual(await readStatuslineQuotas(reset, env), {});
+  assert.ok(await readGeminiSubscription(reset, env));
+  assert.equal(await readGeminiSubscription(now + 24 * 60 * 60_000, env), undefined);
   const geminiSettings = join(geminiDir, 'settings.json');
   await writeFile(geminiSettings, JSON.stringify({ modelProvider: 'gemini' }));
   assert.deepEqual(await readStatuslineQuotas(now, env), {});
+  assert.equal(await readGeminiSubscription(now, env), undefined);
   await writeFile(geminiSettings, '{}');
   await writeStatuslineQuota('gemini', { ...gemini, plan_tier: undefined }, now + 1000, env);
-  assert.deepEqual(await readStatuslineQuotas(now + 1000, env), {});
+  assert.ok(await readGeminiSubscription(now + 1000, env));
+  await writeStatuslineQuota('gemini', { ...gemini, plan_tier: 'Free' }, now + 2000, env);
+  assert.equal(await readGeminiSubscription(now + 2000, env), undefined);
+  assert.deepEqual(await readStatuslineQuotas(now + 2000, env), {});
+});
+
+test('Gemini verification accepts a paid plan without windows and resets on account changes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-statusline-plan-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = { AGENT_LOOKOUT_ANTIGRAVITY_HOME: dir };
+  const paid = { ...gemini, quota: undefined };
+  await writeStatuslineQuota('gemini', paid, now, env);
+  const original = await readGeminiSubscription(now, env);
+  assert.ok(original);
+  assert.deepEqual(await readStatuslineQuotas(now, env), {});
+
+  const other = { ...paid, email: 'other@example.test' };
+  await writeStatuslineQuota('gemini', { ...other, plan_tier: undefined }, now + 1000, env);
+  assert.equal(await readGeminiSubscription(now + 1000, env), undefined);
+  await writeStatuslineQuota('gemini', other, now + 2000, env);
+  assert.ok(await readGeminiSubscription(now + 2000, env));
+  assert.notEqual(await readGeminiSubscription(now + 2000, env), original);
+  assert.equal(await readGeminiSubscription(now + 2000, { ...env, GEMINI_API_KEY: 'test' }), undefined);
 });
 
 test('Status line setup preserves existing commands and opts in only recognized local installs', async t => {
