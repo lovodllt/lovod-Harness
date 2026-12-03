@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parseAntigravityUsage, readAntigravityQuota } from './antigravityQuota.ts';
+import { geminiRenewalLeadMs, geminiSubscriptionDue, parseAntigravityUsage, readAntigravityQuota } from './antigravityQuota.ts';
+import { geminiSubscriptionAge } from './statuslineQuotaBridge.mjs';
 
 const now = Date.parse('2026-12-02T06:00:00Z');
 const reset = now + 3600_000;
@@ -29,6 +30,14 @@ test('Antigravity usage rejects responses that are not zero-turn quota queries',
     { status: 'FAILED' }, { num_turns: 1 }, { usage: { total_tokens: 1 } },
     { command: { ...usageResponse.command, name: 'other' } }, { conversation_id: 'conversation' },
   ]) assert.equal(parseAntigravityUsage({ ...usageResponse, ...fields }, now), undefined);
+});
+
+test('Antigravity renews plan verification shortly before it expires', () => {
+  const renewal = now + geminiSubscriptionAge - geminiRenewalLeadMs;
+  assert.equal(geminiSubscriptionDue(undefined, now), true);
+  assert.equal(geminiSubscriptionDue(now, renewal - 1), false);
+  assert.equal(geminiSubscriptionDue(now, renewal), true);
+  assert.equal(geminiSubscriptionDue(now, now + geminiSubscriptionAge), true);
 });
 
 test('Antigravity usage needs a verified local subscription and excludes API or relay settings', async t => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const cacheName = 'lovod-lookout-quota.json';
 const maxAgeWithoutReset = 20 * 60_000;
-const geminiSubscriptionAge = 24 * 60 * 60_000;
+export const geminiSubscriptionAge = 24 * 60 * 60_000;
 const settingsLimit = 1024 * 1024;
 const providers = ['gemini', 'claude'];
 const antigravityPlans = new Set([
@@ -125,7 +125,8 @@ async function readQuotaData(provider, now, env) {
 }
 
 export async function readGeminiSubscription(now = Date.now(), env = process.env) {
-  return verifiedSubscription(await readQuotaData('gemini', now, env), now)?.id;
+  const proof = verifiedSubscription(await readQuotaData('gemini', now, env), now);
+  return proof ? { id: proof.id, verifiedAt: proof.verifiedAt } : undefined;
 }
 
 export async function readStatuslineQuotaFile(provider, now = Date.now(), env = process.env) {
@@ -208,7 +209,8 @@ export async function setupStatuslineQuota(provider, env = process.env, platform
 }
 
 async function main([operation, selection]) {
-  const provider = operation === '--setup' ? selection : operation;
+  const probe = operation === '--probe-gemini';
+  const provider = probe ? 'gemini' : operation === '--setup' ? selection : operation;
   if (!providers.includes(provider)) {
     throw new Error('Usage: node statuslineQuotaBridge.mjs --setup gemini|claude');
   }
@@ -230,7 +232,12 @@ async function main([operation, selection]) {
     if (size > settingsLimit) return;
     chunks.push(chunk);
   }
-  try { await writeStatuslineQuota(provider, JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+  try {
+    const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (probe && (payload?.product !== 'antigravity' || !geminiPlan(payload))) return;
+    await writeStatuslineQuota(provider, payload);
+    if (probe && selection) await atomicWrite(selection, 'checked');
+  }
   catch { /* Keep the CLI status line usable when the snapshot cannot be written. */ }
 }
 

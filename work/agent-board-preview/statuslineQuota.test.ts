@@ -95,7 +95,7 @@ test('Gemini verification accepts a paid plan without windows and resets on acco
   assert.equal(await readGeminiSubscription(now + 1000, env), undefined);
   await writeStatuslineQuota('gemini', other, now + 2000, env);
   assert.ok(await readGeminiSubscription(now + 2000, env));
-  assert.notEqual(await readGeminiSubscription(now + 2000, env), original);
+  assert.notEqual((await readGeminiSubscription(now + 2000, env))?.id, original.id);
   assert.equal(await readGeminiSubscription(now + 2000, { ...env, GEMINI_API_KEY: 'test' }), undefined);
 });
 

@@ -15,8 +15,8 @@ import { createSessionMessages, SessionMessageError, type MessageEvents } from '
 import { parseTimelineBytes } from './timelineBudget.ts';
 import { readCodexQuota } from './codexQuota.ts';
 import { readStatuslineQuotas } from './statuslineQuota.ts';
-import { readGeminiSubscription } from './statuslineQuotaBridge.mjs';
-import { readAntigravityQuota } from './antigravityQuota.ts';
+import { geminiSubscriptionAge, readGeminiSubscription } from './statuslineQuotaBridge.mjs';
+import { geminiRenewalLeadMs, geminiSubscriptionDue, readAntigravityQuota, refreshAntigravitySubscription } from './antigravityQuota.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
 import { readModelSelection } from './sessionModel.ts';
@@ -44,6 +44,7 @@ let nextCodexCheck = 0;
 let geminiQuota: SubscriptionQuota | undefined;
 let geminiSubscription: string | undefined;
 let nextGeminiCheck = 0;
+let nextGeminiSubscriptionCheck = 0;
 let quotas: ToolQuotas | undefined;
 let launchers: ToolId[] | undefined;
 let readingQuotas = false;
@@ -62,7 +63,15 @@ async function refreshLaunchers() {
 }
 
 async function checkGeminiQuota(statusline?: SubscriptionQuota) {
-  const subscription = await readGeminiSubscription() ?? (statusline ? 'legacy-statusline' : undefined);
+  const now = Date.now();
+  const proof = await readGeminiSubscription(now);
+  if (process.platform === 'linux' && now >= nextGeminiSubscriptionCheck && geminiSubscriptionDue(proof?.verifiedAt, now)) {
+    nextGeminiSubscriptionCheck = now + geminiRenewalLeadMs;
+    void refreshAntigravitySubscription().then(checked => {
+      if (checked) nextGeminiSubscriptionCheck = Date.now() + geminiSubscriptionAge - geminiRenewalLeadMs;
+    }).catch(() => undefined);
+  }
+  const subscription = proof?.id ?? (statusline ? 'legacy-statusline' : undefined);
   if (subscription !== geminiSubscription) {
     geminiSubscription = subscription;
     geminiQuota = undefined;
