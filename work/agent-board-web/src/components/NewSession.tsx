@@ -103,8 +103,13 @@ export function NewSession({ tool, devices, preferredDevice, onClose, onStarted 
             {!target && <option value={device}>{devices.length ? "请选择电脑" : "没有可用电脑"}</option>}
             {devices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </ChatSelect>
-          <ModelControls defaults models={options?.models ?? []} model={model} effort={effort} disabled={!options || !!attempt}
-            onModel={value => { setModel(value); setEffort(""); }} onEffort={setEffort} />
+          <ModelControls defaults models={options?.models ?? []} defaultEfforts={options?.defaultEfforts}
+            model={model} effort={effort} disabled={!options || !!attempt}
+            onModel={value => {
+              setModel(value);
+              const efforts = value ? options?.models.find(item => item.id === value)?.efforts : options?.defaultEfforts;
+              if (!efforts?.includes(effort)) setEffort("");
+            }} onEffort={setEffort} />
         </div>
         <textarea aria-label="首条消息" placeholder="输入首条消息…" value={draft} maxLength={8000} rows={2}
           onChange={event => setDraft(event.target.value)} readOnly={!!attempt}

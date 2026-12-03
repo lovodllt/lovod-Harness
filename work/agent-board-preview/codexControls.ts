@@ -99,7 +99,7 @@ export async function startCodexQueue(task: ControlTask, owned: ReadonlySet<stri
 }
 
 const catalog = new Map<string, { until: number; promise: Promise<SessionModel[]> }>();
-type NativeModel = { id?: string; model?: string; displayName?: string; hidden?: boolean; defaultReasoningEffort?: string;
+type NativeModel = { id?: string; model?: string; displayName?: string; hidden?: boolean; isDefault?: boolean; defaultReasoningEffort?: string;
   supportedReasoningEfforts?: { reasoningEffort?: string }[] };
 export function codexModelOptions(rows: NativeModel[]) {
   return rows.flatMap(row => {
@@ -108,7 +108,7 @@ export function codexModelOptions(rows: NativeModel[]) {
     const efforts = [...new Set((Array.isArray(row.supportedReasoningEfforts) ? row.supportedReasoningEfforts : []).flatMap(option =>
       typeof option?.reasoningEffort === 'string' ? [option.reasoningEffort] : []))];
     const defaultEffort = row.defaultReasoningEffort && efforts.includes(row.defaultReasoningEffort) ? row.defaultReasoningEffort : undefined;
-    return [{ id, name: row.displayName || id, efforts, defaultEffort }];
+    return [{ id, name: row.displayName || id, efforts, defaultEffort, ...(row.isDefault ? { isDefault: true } : {}) }];
   });
 }
 
@@ -133,9 +133,18 @@ function readModels(connection: CodexConnection, provider?: string) {
   return promise;
 }
 
+export function preferConfiguredCodexModel(models: SessionModel[], configured?: string) {
+  return configured ? models.map(model => ({ ...model, isDefault: model.id === configured })) : models;
+}
+
 export async function codexLaunchModels() {
   const connection = await connectCodex();
-  try { return await readModels(connection); }
+  try {
+    const [models, settings] = await Promise.all([readModels(connection),
+      connection.request<{ config?: { model?: string } }>('config/read', { cwd: homedir(), includeLayers: false })
+        .catch(() => undefined)]);
+    return preferConfiguredCodexModel(models, settings?.config?.model);
+  }
   finally { connection.close(); }
 }
 

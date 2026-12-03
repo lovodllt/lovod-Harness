@@ -77,6 +77,24 @@ process.stdin.on('end', () => {
   }
 });
 
+test('Antigravity can change effort without overriding the default model', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'board-agy-default-effort-'));
+  const child = join(dir, 'fake-agy');
+  const id = randomUUID();
+  await writeFile(child, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args.includes('--model') || args[args.indexOf('--effort') + 1] !== 'high') process.exit(2);
+console.log(JSON.stringify({event:'init',conversation_id:${JSON.stringify(id)}}));
+process.stdin.resume();
+process.stdin.on('end', () => console.log(JSON.stringify({event:'result',result:{conversation_id:${JSON.stringify(id)},status:'SUCCESS'}})));`, { mode: 0o700 });
+  try {
+    const execution = startAntigravityMessage(undefined, dir, '首条消息', child, undefined, 'high');
+    assert.deepEqual(await execution.done, { state: 'completed', conversationId: id });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('Antigravity reports a TLS error during native conversation startup', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'board-agy-tls-'));
   const child = join(dir, 'fake-agy');

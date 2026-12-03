@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
-import { sendNativeCodexMessage, startCodexSession } from './codexControls.ts';
+import { codexModelOptions, preferConfiguredCodexModel, sendNativeCodexMessage, startCodexSession } from './codexControls.ts';
 import { antigravityModels, createSessionLaunches } from './sessionLaunches.ts';
 import type { CodexConnection } from './codexRpc.ts';
 
@@ -54,6 +54,31 @@ test('new sessions keep one launch per request and reject unsupported effort', a
   await setImmediate();
   assert.equal(launches.receipt('codex', bad.requestId).state, 'rejected');
   assert.equal(started.length, 1);
+});
+
+test('the launch request can change only the effort of the configured default model', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'lookout-default-effort-'));
+  const models = preferConfiguredCodexModel(codexModelOptions([
+    { id: 'catalog-default', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] },
+    { id: 'configured', supportedReasoningEfforts: [{ reasoningEffort: 'high' }] },
+  ]), 'configured');
+  const started: unknown[] = [];
+  const provider = {
+    available: async () => true,
+    models: async () => models,
+    defaultEfforts: () => models.find(item => item.isDefault)?.efforts ?? [],
+    start: async (prompt: unknown) => { started.push(prompt); return { state: 'started' as const }; },
+  };
+  const launches = createSessionLaunches(join(dir, 'launches.sqlite'), { codex: provider, gemini: provider, claude: provider, dsh: provider });
+  t.after(async () => { launches.close(); await rm(dir, { recursive: true, force: true }); });
+  assert.deepEqual((await launches.options('codex')).defaultEfforts, ['high']);
+  const requestId = randomUUID();
+  launches.submit('codex', { requestId, text: 'first turn', effort: 'high' });
+  const invalidId = randomUUID();
+  launches.submit('codex', { requestId: invalidId, text: 'first turn', effort: 'medium' });
+  await setImmediate();
+  assert.deepEqual(started, [{ id: requestId, text: 'first turn', model: undefined, effort: 'high' }]);
+  assert.equal(launches.receipt('codex', invalidId).state, 'rejected');
 });
 
 test('Codex starts a new thread and its first turn with the selected model and effort', async () => {
