@@ -70,7 +70,7 @@ export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSet
   return (
     <nav className="sidebar" aria-label="AI 工具">
       <div className="side-title">AI 工具</div>
-      <button className={`tool-item${selected === "all" ? " active" : ""}`} onClick={() => onSelect("all")}>
+      <button className={`tool-item${selected === "all" ? " active" : ""}`} aria-label="全部工具" aria-pressed={selected === "all"} onClick={() => onSelect("all")}>
         <span className="toolmark tm-all"><Layers size={14} /></span>
         <span className="tool-body">
           <span className="tool-name">全部</span>
@@ -83,12 +83,14 @@ export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSet
         const attention = (t.counts["needs-you"] ?? 0) + t.unreadFailureCount;
         const quota = quotas?.[t.id];
         const windows = quotaWindowsOf(quota);
+        const sameRemaining = windows.length === 2 && windows[0].remaining === windows[1].remaining;
         const quotaSummary = windows.map(({ label, remaining }) => `${label} ${quotaPercent.format(remaining)}%`).join(" · ");
         const quotaTitle = quotaSummary && quota && Date.now() - quota.updatedAt > 20 * 60_000
           ? `${quotaSummary} · 上次读取 ${quotaReadTime.format(quota.updatedAt)}`
           : quotaSummary;
         return (
           <button key={t.id} className={`tool-item${selected === t.id ? " active" : ""}`} aria-label={name}
+            aria-pressed={selected === t.id} title={quotaTitle || name}
             aria-description={quotaTitle || undefined} onClick={() => { setMenu(undefined); onSelect(t.id); }}
             onContextMenu={onNewSession && (event => {
               event.preventDefault();
@@ -96,19 +98,17 @@ export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSet
               setMenu({ tool: t.id, x: Math.min(event.clientX || box.right, window.innerWidth - 180),
                 y: Math.min(event.clientY || box.top, window.innerHeight - 48), opener: event.currentTarget });
             })}>
-            {quotaSummary ? (
-              <span className="tool-quota-mark" title={quotaTitle}>
-                <ToolMark tool={t.id} />
-                <svg viewBox="0 0 28 28" className="tool-quota-rings" aria-hidden="true" focusable="false">
-                  <circle cx="14" cy="14" r="12.75" className="tool-quota-track" />
-                  {windows.sort((left, right) => right.remaining - left.remaining).map(({ key, remaining }) =>
-                    remaining > 0 && <path key={key} pathLength="100"
-                      d="M 14 1.25 A 12.75 12.75 0 1 1 14 26.75 A 12.75 12.75 0 1 1 14 1.25"
-                      className={`tool-quota-ring quota-${key}`}
-                      strokeDasharray={remaining === 100 ? undefined : `0 ${100 - remaining} ${remaining} 0`} />)}
-                </svg>
-              </span>
-            ) : <ToolMark tool={t.id} />}
+            <span className="tool-quota-mark">
+              <ToolMark tool={t.id} />
+              <svg viewBox="0 0 28 28" className="tool-quota-rings" aria-hidden="true" focusable="false">
+                <circle cx="14" cy="14" r="12.75" className="tool-quota-track" />
+                {windows.sort((left, right) => right.remaining - left.remaining).map(({ key, remaining }, index) =>
+                  remaining > 0 && <path key={key} pathLength="100"
+                    d="M 14 1.25 A 12.75 12.75 0 1 1 14 26.75 A 12.75 12.75 0 1 1 14 1.25"
+                    className={`tool-quota-ring quota-${key}${sameRemaining && index === 1 ? " quota-ring-inner" : ""}`}
+                    strokeDasharray={remaining === 100 ? undefined : `0 ${100 - remaining} ${remaining} 0`} />)}
+              </svg>
+            </span>
             <span className="tool-body">
               <span className="tool-name">
                 {name}
