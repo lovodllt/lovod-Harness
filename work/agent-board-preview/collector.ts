@@ -42,8 +42,26 @@ const surface: Record<string, string> = { desktop: '桌面端', terminal: 'CLI',
 const generatedWorkspaces = resolve(homedir(), 'Documents/Codex');
 const statuses: TaskStatus[] = ['needs-you', 'working', 'failed', 'idle', 'unknown', 'finished'];
 let sessions = new Map<string, Session>();
+type RoundDetails = Pick<Activity, 'depth' | 'stats' | 'files' | 'tokens' | 'turn' | 'outcome'>;
+const rememberedRounds = new Map<string, { lastWriteAt: number | null; details: RoundDetails }>();
 let loggedFailure = '';
+
+function rememberRound(session: Session, activity: Activity) {
+  const { depth, stats, files, tokens, turn, outcome } = activity;
+  if (depth === 'session-only') return;
+  const lastWriteAt = session.lastWriteAt ?? session.startedAt;
+  const previous = rememberedRounds.get(session.id);
+  if (!previous || (lastWriteAt ?? 0) >= (previous.lastWriteAt ?? 0)) {
+    rememberedRounds.set(session.id, { lastWriteAt, details: { depth, stats, files, tokens, turn, outcome } });
+  }
+}
+
 function asTask(session: BoardSession, parsed?: Activity): Task {
+  const remembered = rememberedRounds.get(session.id);
+  const details = parsed && parsed.depth !== 'session-only' ? parsed
+    : remembered && remembered.lastWriteAt === (session.lastWriteAt ?? session.startedAt) ? remembered.details : undefined;
+  const headlineActivity = details && (!parsed || parsed.depth === 'session-only')
+    ? { ...details, steps: [], truncated: false } : parsed;
   const { status, statusSince, statusBasis } = resolveTaskStatus(session, parsed);
   const waitingReason = session.waitingReason === 'permission' || session.waitingReason === 'question' ? session.waitingReason : 'other';
   let waiting: Waiting | undefined;
@@ -61,10 +79,10 @@ function asTask(session: BoardSession, parsed?: Activity): Task {
     id: session.id, sessionId: logs.sessionId(session), attachedTo: session.attachedTo, tool: provider[session.source], title,
     surface: sourceSurface[session.source] ?? surface[session.surface] ?? '来源未区分',
     project: projectless ? undefined : session.project || undefined, cwd: session.cwd || undefined, updatedAt: sessionUpdatedAt(session), status,
-    statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: parsed?.turn,
-    turnOutcome: parsed?.outcome, questionKey: status !== 'finished' && status !== 'failed' ? pendingQuestion?.id : undefined,
-    stats: parsed?.stats ?? newStats(), files: parsed?.files, tokens: parsed?.tokens,
-    depth: parsed?.depth ?? 'session-only', headline: rulesHeadline(status, parsed, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
+    statusSince, statusBasis, waiting, goal: parsed?.goal, plan: parsed?.plan, current, lastMessage: parsed?.lastMessage, turn: details?.turn,
+    turnOutcome: details?.outcome, questionKey: status !== 'finished' && status !== 'failed' ? pendingQuestion?.id : undefined,
+    stats: details?.stats ?? newStats(), files: details?.files, tokens: details?.tokens,
+    depth: details?.depth ?? 'session-only', headline: rulesHeadline(status, headlineActivity, waiting, title), headlineSource: 'rules', stage: rulesStage(status, parsed, waiting),
   };
 }
 async function refresh() {
@@ -87,6 +105,7 @@ async function refresh() {
     const activeSummarizer = summarizer;
     const observed = await Promise.all(list.map(async session => {
       const parsed = detailIds.has(session.id) ? await logs.read(session).catch(() => undefined) : undefined;
+      if (parsed) rememberRound(session, parsed);
       return { task: asTask(session, parsed), parsed };
     }));
     const visible = observed.filter(({ task }) => visibleSession(task.status, task.status === 'idle' ? task.statusSince ?? task.updatedAt : task.updatedAt, now, HISTORY_AVAILABLE_MS));
@@ -94,6 +113,7 @@ async function refresh() {
     const decorated = visible.map(({ task, parsed }) => activeSummarizer.decorate(task, parsed));
     decorated.sort((left, right) => statuses.indexOf(left.status) - statuses.indexOf(right.status) || right.updatedAt - left.updatedAt);
     sessions = new Map(list.map(session => [session.id, session]));
+    for (const id of rememberedRounds.keys()) if (!sessions.has(id)) rememberedRounds.delete(id);
     const tools: Snapshot['tools'] = (Object.keys(names) as ToolId[]).filter(id => detected.has(id)).map(id => {
       const own = decorated.filter(task => task.tool === id);
       return { id, name: names[id], surfaces: [...new Set([...(installed.get(id) ?? []), ...own.map(task => task.surface).filter(value => value !== '来源未区分')])], counts: Object.fromEntries(statuses.map(status => [status, own.filter(task => task.status === status).length])) as Record<TaskStatus, number> };
@@ -150,12 +170,16 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
       return;
     }
     const parsed = await logs.read(session);
+    rememberRound(session, parsed);
     const steps = timelineForStatus(resolveTaskStatus(session, parsed).status, parsed.steps);
     const result = limitTimeline(steps, maxBytes ?? DEFAULT_TIMELINE_BYTES);
     const fileChanges = parsed.depth === 'session-only' ? undefined : {
       files: parsed.files ?? [], total: parsed.stats.filesChanged, turnStartedAt: parsed.turn?.startedAt,
     };
-    send(200, { id, ...result, truncated: parsed.truncated || result.limitedByLength, fileChanges });
+    const roundStats = parsed.depth === 'session-only' ? undefined : {
+      depth: parsed.depth, stats: parsed.stats, tokens: parsed.tokens, turn: parsed.turn, updatedAt: sessionUpdatedAt(session),
+    };
+    send(200, { id, ...result, truncated: parsed.truncated || result.limitedByLength, fileChanges, roundStats });
   } catch { send(500, { error: '时间线读取失败' }); }
 });
 void refresh();

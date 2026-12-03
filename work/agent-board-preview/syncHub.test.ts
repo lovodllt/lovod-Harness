@@ -25,6 +25,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const conversation = [{ role: 'user', text: 'Test message' }];
   const modelDetails = { model: 'gpt-example', effort: 'high', source: 'current' };
   const fileChanges = { files: [{ path: 'C:\\repo\\src\\edited.ts', op: 'modify' }], total: 1, turnStartedAt: Date.now() };
+  const roundStats = { stats: { commands: 5, filesChanged: 1 }, turn: { startedAt: fileChanges.turnStartedAt }, depth: 'full', updatedAt: Date.now() };
   const board = createServer((request, response) => {
     if (request.url === '/') { response.end('lovod-lookout'); return; }
     response.setHeader('Content-Type', 'application/json');
@@ -131,7 +132,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
         return;
       }
       remote?.send(JSON.stringify({ type: 'reply', id: message.id, reply: { status: 200, type: 'application/json',
-        body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false, fileChanges })).toString('base64'),
+        body: Buffer.from(JSON.stringify({ id: task.id, steps: legacySteps, truncated: false, fileChanges, roundStats })).toString('base64'),
       } }));
     });
     remote.send(JSON.stringify({ type: 'snapshot', snapshot: {
@@ -165,6 +166,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal(result.limitedByLength, true);
     assert.equal(result.steps[0].id, legacySteps[0].id);
     assert.deepEqual(result.fileChanges, fileChanges);
+    assert.deepEqual(result.roundStats, roundStats);
     assert.ok(Buffer.byteLength(JSON.stringify(result.steps)) <= 16384);
 
     const ended = once(remote, 'close');
