@@ -209,6 +209,26 @@ export function scriptLead(source: unknown) {
   return typeof source === 'string' ? display(source.split('\n').find(line => line.trim() && !/^\s*(?:\/\/|@exec)/.test(line)), 72) : undefined;
 }
 
+export function standaloneScriptPatch(source: string): Action | undefined {
+  const body = source.replace(/^\s*\/\/\s*@exec:[^\n]*\n/, '');
+  const call = /^\s*(?:(?:const|let)\s+([\w$]+)\s*=\s*|(text\s*\(\s*))?await\s+(?:tools|tool)\.apply_patch\(\s*/.exec(body);
+  if (!call) return;
+  literal.lastIndex = call[0].length;
+  const argument = literal.exec(body)?.[0];
+  if (!argument) return;
+  const tail = body.slice(literal.lastIndex).replace(/\s/g, '');
+  const expected = call[2] ? '))' : ')';
+  if (tail !== expected && tail !== expected + ';' && !(call[1] && tail === `);text(${call[1]});`)) return;
+  let patch: string | undefined;
+  try {
+    if (argument.startsWith('"')) patch = JSON.parse(argument);
+    else if (argument.startsWith('`') && !argument.includes('${') && !argument.includes('\\')) patch = argument.slice(1, -1);
+  } catch { return; }
+  if (!patch?.trimStart().startsWith('*** Begin Patch')) return;
+  const action = editAction(patch);
+  if (action.changes?.length) return action;
+}
+
 export function scriptActions(source: string): Action[] {
   const result: Action[] = [];
   const block = source.slice(0, 128_000);

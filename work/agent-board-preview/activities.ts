@@ -1,4 +1,4 @@
-import { argsOf, arr, clockMs, commandResult, commandText, content, cut, describeCommand, describeTool, display, duration, durationLabel, editAction, messageDigest, num, obj, scriptActions, sentence, stripContext, time } from './traceFields.ts';
+import { argsOf, arr, clockMs, commandResult, commandText, content, cut, describeCommand, describeTool, display, duration, durationLabel, editAction, messageDigest, num, obj, scriptActions, sentence, standaloneScriptPatch, stripContext, time } from './traceFields.ts';
 import { replayGeminiMessages } from './geminiReplay.ts';
 import { asyncReplyText, readAsyncPrompt, readAsyncReplies, type AsyncPrompt } from './asyncQuestions.ts';
 import { imageDataUrl, MAX_IMAGES } from './conversationImages.ts';
@@ -14,6 +14,12 @@ const actionKinds = new Set(['command', 'read', 'edit', 'search', 'tool', 'agent
 const endStatus = /^(?:done|completed|success|succeeded|error|failed|cancelled|canceled|interrupted|rejected|aborted|denied|errored|timed_out)$/i;
 const abortedStatus = /cancel|interrupt|abort/i;
 export const CONVERSATION_USER_LIMIT = 5;
+
+function matchingChangePath(left: string, right: string) {
+  left = left.replaceAll('\\', '/');
+  right = right.replaceAll('\\', '/');
+  return left === right || left.endsWith('/' + right) || right.endsWith('/' + left);
+}
 
 function planOf(input: unknown): Activity['plan'] {
   const plan = arr(input).slice(0, 30).flatMap(item => {
@@ -324,7 +330,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
     const messageId = board.message(id, 'user', at, shown, images, { nativeId, files });
     if (board.turnId && messageId) inputEvidence.push({ digest: messageDigest(text, images.filter((image): image is string => image !== null)), at, turnId: board.turnId, messageId, clientId });
   }
-  const calls = new Map<string, { id: string; names: string[]; children: string[]; native: Set<string>; orderedResults: boolean }>();
+  const calls = new Map<string, { id: string; names: string[]; children: string[]; native: Set<string>; orderedResults: boolean; standalonePatch: boolean }>();
   const nativeIds = new Map<string, string>();
   let textTurn: string | undefined;
   let turnTokens = { input_tokens: 0, output_tokens: 0 };
@@ -435,7 +441,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
               const entry = board.entries.get(candidate);
               if (!entry || call.native.has(candidate) || (entry.step.turnId !== board.turnId) || Math.abs(begin - entry.step.at) > 120_000) return false;
               if (action.command) return action.command === entry.step.command;
-              if (action.kind === 'edit') return entry.step.kind === 'edit' && (!action.paths || !entry.step.paths || action.paths.some(path => entry.step.paths?.some(other => path === other || path.endsWith('/' + other))));
+              if (action.kind === 'edit') return entry.step.kind === 'edit' && (!action.paths || !entry.step.paths || action.paths.some(path => entry.step.paths?.some(other => matchingChangePath(path, other))));
               return action.kind === entry.step.kind && (action.title === entry.step.title || call.names.includes(String(source.tool ?? source.invocation?.tool ?? label)));
             });
             if (match) { id = match; call.native.add(match); break; }
@@ -479,13 +485,15 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
       }
       const script = name === 'exec' ? (typeof payload.input === 'string' ? payload.input : args.code ?? args.input) : undefined;
       const children: string[] = [];
-      const actions = typeof script === 'string' ? scriptActions(script) : [];
+      const standalonePatch = typeof script === 'string' ? standaloneScriptPatch(script) : undefined;
+      const actions = standalonePatch ? [standalonePatch] : typeof script === 'string' ? scriptActions(script) : [];
       if (actions.length) for (const [index, action] of actions.entries()) {
         const child = `${id}:${index}`;
         children.push(child);
         board.call(child, at, action);
       } else board.call(id, at, describeTool(name, { ...args, ...(typeof script === 'string' ? { code: script } : {}), ...(name === 'apply_patch' && typeof value === 'string' && !Object.keys(args).length ? { patch: value } : {}), cwd: args.cwd ?? cwd }));
-      calls.set(originalId, { id, children, names: [name], native: new Set(), orderedResults: typeof script === 'string' && /Promise\.allSettled\s*\(\s*\[/.test(script) });
+      calls.set(originalId, { id, children, names: [name], native: new Set(), standalonePatch: !!standalonePatch,
+        orderedResults: typeof script === 'string' && /Promise\.allSettled\s*\(\s*\[/.test(script) });
       if (kind === 'web_search_call' && endStatus.test(String(payload.status))) board.finish(id, at, payload);
       continue;
     }
@@ -504,6 +512,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
         continue;
       }
       if (record?.children.length) {
+        const patchReceipt = record.standalonePatch ? content(payload.output) : '';
         const settled = record.orderedResults ? arr(payload.output).map(block => argsOf(block?.text)).filter(block => block.status === 'fulfilled' || block.status === 'rejected') : [];
         for (const [index, child] of record.children.entries()) {
           if (record.native.has(child)) continue;
@@ -513,6 +522,9 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
             const item = settled[index];
             const settledResult = item.status === 'fulfilled' ? typeof item.value === 'string' ? { output: item.value } : obj(item.value) : { isError: true, output: item.reason?.message ?? item.reason };
             board.finish(child, at, settledResult);
+          } else if (/^Script completed\b/m.test(patchReceipt)) {
+            const reported = argsOf(/^Output:\s*\n([\s\S]*)$/m.exec(patchReceipt)?.[1]);
+            board.finish(child, at, { ...reported, output: patchReceipt }, { ordered: true });
           } else entry.step.state = 'pending';
         }
       } else if (board.entries.has(id)) {

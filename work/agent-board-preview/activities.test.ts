@@ -34,6 +34,24 @@ test('session model display uses the latest provider metadata without guessing e
   assert.deepEqual(parseGeminiCli(jsonl([gemini, update])).modelUsage, { model: 'gemini-new', effort: undefined });
 });
 
+test('Codex counts a standalone script patch only after the script confirms completion', () => {
+  const patch = '*** Begin Patch\n*** Update File: src/example.ts\n@@\n-old\n+new\n*** End Patch';
+  const simple = 'const applied = await tools.apply_patch(' + JSON.stringify(patch) + '); text(applied);';
+  const call = (input: string) => codex(1, { type: 'custom_tool_call', name: 'exec', call_id: 'patch', input }, 'response_item');
+  const output = (text: string) => codex(2, { type: 'custom_tool_call_output', call_id: 'patch', output: [{ type: 'input_text', text }] }, 'response_item');
+  const started = codex(0, { type: 'task_started', turn_id: 'turn' });
+  const ended = codex(4, { type: 'task_complete', turn_id: 'turn' });
+  const completed = output('Wall time: 0.1 seconds\nScript completed successfully\nOutput:\n{}');
+  assert.deepEqual(parseCodex(jsonl([started, call(simple), completed, ended])).files, [{ path: 'src/example.ts', op: 'modify' }]);
+  assert.equal(parseCodex(jsonl([started, call(simple), output('Script failed'), ended])).stats.filesChanged, 0);
+  assert.equal(parseCodex(jsonl([started, call(simple), output('Script completed\nOutput:\n{"isError":true}'), ended])).stats.filesChanged, 0);
+  assert.equal(parseCodex(jsonl([started, call('if (false) { ' + simple + ' }'), completed, ended])).stats.filesChanged, 0);
+  const native = codex(3, { type: 'item_completed', item: { type: 'FileChange', id: 'native-patch', status: 'completed',
+    changes: { 'C:\\fixture\\src\\example.ts': { type: 'update' } } } });
+  const mirrored = parseCodex(jsonl([started, call(simple), completed, native, ended]));
+  assert.deepEqual(mirrored.files, [{ path: 'C:\\fixture\\src\\example.ts', op: 'modify' }]);
+});
+
 test('§4.2 semantic titles name the action and object', () => {
   assert.equal(describeCommand('pytest -q tests/').title, '跑测试 pytest tests/');
   assert.equal(describeCommand('rg -n "foo" src').title, '搜索代码 "foo"');
