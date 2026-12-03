@@ -35,13 +35,13 @@ export function ChatWindow({ open, tool, title, meta, children, onClose, onCance
 }
 
 const effortLabels: Record<string, string> = { none: "无", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
-export const effortName = (effort: string) => effortLabels[effort] ?? effort;
+const effortName = (effort: string) => effortLabels[effort] ?? effort;
 
-export function ChatSelect({ label, value, disabled, onChange, children }: {
-  label: string; value: string; disabled?: boolean; onChange: (value: string) => void; children: ReactNode;
+export function ChatSelect({ label, hideLabel, value, disabled, onChange, children }: {
+  label: string; hideLabel?: boolean; value: string; disabled?: boolean; onChange: (value: string) => void; children: ReactNode;
 }) {
   return <label className="chat-config-field">
-    <span>{label}</span>
+    {!hideLabel && <span>{label}</span>}
     <span className="chat-config-select">
       <select aria-label={label} value={value} disabled={disabled} onChange={event => onChange(event.target.value)}>{children}</select>
       <ChevronDown size={13} aria-hidden="true" />
@@ -49,9 +49,9 @@ export function ChatSelect({ label, value, disabled, onChange, children }: {
   </label>;
 }
 
-export function ModelControls({ models, model, effort, disabled, onModel, onEffort, defaults, emptyLabel, recent }: {
+export function ModelControls({ models, model, effort, disabled, readOnly, onModel, onEffort, defaults, emptyLabel, recent, note }: {
   models: SessionModel[]; model: string; effort: string; disabled?: boolean; defaults?: boolean; emptyLabel?: string;
-  recent?: boolean;
+  recent?: boolean; readOnly?: boolean; note?: string;
   onModel: (model: string) => void; onEffort: (effort: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -81,19 +81,19 @@ export function ModelControls({ models, model, effort, disabled, onModel, onEffo
     trigger.current?.focus();
   }}>
     <button type="button" className="chat-model-trigger" ref={trigger} aria-label="模型和思考强度"
-      aria-expanded={open} aria-controls={open ? optionsId : undefined} disabled={disabled || !models.length}
+      aria-expanded={open} aria-controls={open ? optionsId : undefined} disabled={disabled || (!readOnly && !models.length)}
       title={[recent && "最近使用", modelName, strength].filter(Boolean).join(" · ")} onClick={() => setOpen(value => !value)}>
       <span>{modelName}</span>
       {strength && <span className="chat-model-strength">{strength}</span>}
       <ChevronDown size={14} aria-hidden="true" />
     </button>
-    {open && <div className="chat-model-options" id={optionsId} role="group" aria-label="选择模型和思考强度">
-      <ChatSelect label="模型" value={model} disabled={disabled || !models.length} onChange={onModel}>
+    {open && <div className="chat-model-options" id={optionsId} role="group" aria-label="模型和思考强度设置">
+      <ChatSelect label="模型" value={model} disabled={disabled || readOnly || !models.length} onChange={onModel}>
         {(defaults || !model) && <option value="">{emptyLabel ?? "默认模型"}</option>}
         {model && !selected && <option value={model}>{model}</option>}
         {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </ChatSelect>
-      <ChatSelect label="思考强度" value={effort} disabled={disabled || !efforts.length} onChange={onEffort}>
+      <ChatSelect label="思考强度" value={effort} disabled={disabled || readOnly || !efforts.length} onChange={onEffort}>
         <option value="" disabled={!defaults && efforts.length > 0}>
           {emptyLabel ?? (selected?.defaultEffort ? `默认（${effortName(selected.defaultEffort)}）` : "默认")}
         </option>
@@ -101,6 +101,7 @@ export function ModelControls({ models, model, effort, disabled, onModel, onEffo
         {efforts.map(item => <option key={item} value={item}>{effortName(item)}</option>)}
       </ChatSelect>
       {recent && <span className="chat-model-caption">最近使用</span>}
+      {note && <span className="chat-model-caption">{note}</span>}
     </div>}
   </div>;
 }

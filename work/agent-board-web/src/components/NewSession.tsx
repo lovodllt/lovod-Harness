@@ -108,7 +108,7 @@ export function NewSession({ tool, devices, preferredDevice, onClose, onStarted 
           }} />
         <div className="chat-composer-actions">
           <div className="chat-composer-device">
-            <ChatSelect label="电脑" value={device} disabled={!!attempt || !devices.length} onChange={setDevice}>
+            <ChatSelect label="电脑" hideLabel value={device} disabled={!!attempt || !devices.length} onChange={setDevice}>
               {!target && <option value={device}>{devices.length ? "请选择电脑" : "没有可用电脑"}</option>}
               {devices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </ChatSelect>
