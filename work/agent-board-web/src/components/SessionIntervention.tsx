@@ -559,13 +559,6 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                   }}><X size={15} /></button>
                 </li>)}
               </ul>}
-              {controls?.canChangeModel && <div className="chat-config" title="设置后续发送的模型和思考强度">
-                <ModelControls models={controls.models} model={chosenModel} effort={chosenEffort} defaults={controls.modelOnSend && !reported?.model}
-                  emptyLabel={model ? "未选择" : "未读取到"} disabled={busy || changingModel || Boolean(history.error)}
-                  onModel={value => void changePreferences(value, controls.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
-                  onEffort={value => void changePreferences(chosenModel, value || undefined)} />
-                {reported?.source === "recent" && !model && <span className="chat-model-caption">最近使用</span>}
-              </div>}
               <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
                 disabled={!canDraft} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
                 onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
@@ -592,20 +585,29 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                     void addFiles(Array.from(event.currentTarget.files ?? []));
                     event.currentTarget.value = "";
                   }} />
-                <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
-                  disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-                {dictation && voiceInput?.provider !== "unsupported" && <button type="button"
-                  className={`chat-attach${recordingVoice ? " recording" : ""}`} aria-label={voiceLabel} title={voiceLabel}
-                  aria-pressed={localDictation ? recordingVoice : undefined}
-                  disabled={!canDictate || busy || startingDictation} onClick={() => void startDictation()}>
-                  {recordingVoice ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
-                </button>}
-                {showSteer && <button type="button" className="chat-steer-action"
-                  disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}
-                <button type="submit" className="chat-send"
-                  disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
-                  <ArrowUp size={17} aria-hidden="true" />
-                </button>
+                <div className="chat-composer-start">
+                  <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
+                    disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
+                  {showSteer && <button type="button" className="chat-steer-action"
+                    disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}
+                </div>
+                <div className="chat-composer-end">
+                  {controls?.canChangeModel && <ModelControls models={controls.models} model={chosenModel} effort={chosenEffort}
+                    defaults={controls.modelOnSend && !reported?.model} recent={reported?.source === "recent" && !model}
+                    emptyLabel={model ? "未选择" : "未读取到"} disabled={busy || changingModel || Boolean(history.error)}
+                    onModel={value => void changePreferences(value, controls.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
+                    onEffort={value => void changePreferences(chosenModel, value || undefined)} />}
+                  {dictation && voiceInput?.provider !== "unsupported" && <button type="button"
+                    className={`chat-attach${recordingVoice ? " recording" : ""}`} aria-label={voiceLabel} title={voiceLabel}
+                    aria-pressed={localDictation ? recordingVoice : undefined}
+                    disabled={!canDictate || busy || startingDictation} onClick={() => void startDictation()}>
+                    {recordingVoice ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
+                  </button>}
+                  <button type="submit" className="chat-send"
+                    disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
+                    <ArrowUp size={17} aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             </div>
             {composerIssue && <p className="chat-error" role="alert">{composerIssue}</p>}

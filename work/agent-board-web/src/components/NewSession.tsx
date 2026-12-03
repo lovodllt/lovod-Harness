@@ -98,14 +98,6 @@ export function NewSession({ tool, devices, preferredDevice, onClose, onStarted 
     </div>
     <form className="chat-composer" onSubmit={event => void submit(event)}>
       <div className="chat-composer-box">
-        <div className="chat-config">
-          <ChatSelect label="电脑" value={device} disabled={!!attempt || !devices.length} onChange={setDevice}>
-            {!target && <option value={device}>{devices.length ? "请选择电脑" : "没有可用电脑"}</option>}
-            {devices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-          </ChatSelect>
-          <ModelControls defaults emptyLabel="未选择" models={options?.models ?? []} model={model} effort={effort} disabled={!options || !!attempt}
-            onModel={value => { setModel(value); setEffort(""); }} onEffort={setEffort} />
-        </div>
         <textarea aria-label="首条消息" placeholder="输入首条消息…" value={draft} maxLength={8000} rows={2}
           onChange={event => setDraft(event.target.value)} readOnly={!!attempt}
           onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
@@ -115,11 +107,21 @@ export function NewSession({ tool, devices, preferredDevice, onClose, onStarted 
             if (canStart) event.currentTarget.form?.requestSubmit();
           }} />
         <div className="chat-composer-actions">
-          {receipt?.taskId && receipt.state !== "started" && <button type="button" className="sync-secondary" onClick={() => onStarted(receipt.taskId!)}>打开已创建的会话</button>}
-          <button type="submit" className="chat-send" aria-label={attempt ? "重试新建请求" : "创建并发送"} title={attempt ? "重试新建请求" : "创建并发送"}
-            disabled={attempt ? posting || !error || !!receipt : !canStart}><ArrowUp size={17} aria-hidden="true" /></button>
+          <div className="chat-composer-device">
+            <ChatSelect label="电脑" value={device} disabled={!!attempt || !devices.length} onChange={setDevice}>
+              {!target && <option value={device}>{devices.length ? "请选择电脑" : "没有可用电脑"}</option>}
+              {devices.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </ChatSelect>
+          </div>
+          <div className="chat-composer-end">
+            <ModelControls defaults emptyLabel="未选择" models={options?.models ?? []} model={model} effort={effort} disabled={!options || !!attempt}
+              onModel={value => { setModel(value); setEffort(""); }} onEffort={setEffort} />
+            <button type="submit" className="chat-send" aria-label={attempt ? "重试新建请求" : "创建并发送"} title={attempt ? "重试新建请求" : "创建并发送"}
+              disabled={attempt ? posting || !error || !!receipt : !canStart}><ArrowUp size={17} aria-hidden="true" /></button>
+          </div>
         </div>
       </div>
+      {receipt?.taskId && receipt.state !== "started" && <button type="button" className="sync-secondary" onClick={() => onStarted(receipt.taskId!)}>打开已创建的会话</button>}
       {error ? <p className="chat-error" role="alert">{error}</p>
         : !target ? <p className="chat-hint">没有支持启动该工具的在线电脑。</p>
         : !attempt && !options ? <p className="chat-hint" role="status">正在读取启动选项…</p> : null}

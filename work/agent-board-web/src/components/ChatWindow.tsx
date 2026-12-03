@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, type ReactNode, type SyntheticEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { ChevronDown, X } from "lucide-react";
 import type { SessionModel, ToolId } from "../types";
 import { ToolMark } from "./ui";
@@ -49,24 +49,58 @@ export function ChatSelect({ label, value, disabled, onChange, children }: {
   </label>;
 }
 
-export function ModelControls({ models, model, effort, disabled, onModel, onEffort, defaults, emptyLabel }: {
+export function ModelControls({ models, model, effort, disabled, onModel, onEffort, defaults, emptyLabel, recent }: {
   models: SessionModel[]; model: string; effort: string; disabled?: boolean; defaults?: boolean; emptyLabel?: string;
+  recent?: boolean;
   onModel: (model: string) => void; onEffort: (effort: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const picker = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const optionsId = useId();
   const selected = models.find(item => item.id === model);
   const efforts = selected?.efforts ?? [];
-  return <>
-    <ChatSelect label="模型" value={model} disabled={disabled || !models.length} onChange={onModel}>
-      {(defaults || !model) && <option value="">{emptyLabel ?? "默认模型"}</option>}
-      {model && !selected && <option value={model}>{model}</option>}
-      {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-    </ChatSelect>
-    <ChatSelect label="思考强度" value={effort} disabled={disabled || !efforts.length} onChange={onEffort}>
-      <option value="" disabled={!defaults && efforts.length > 0}>
-        {emptyLabel ?? (selected?.defaultEffort ? `默认（${effortName(selected.defaultEffort)}）` : "默认")}
-      </option>
-      {effort && !efforts.includes(effort) && <option value={effort} disabled>{effortName(effort)}</option>}
-      {efforts.map(item => <option key={item} value={item}>{effortName(item)}</option>)}
-    </ChatSelect>
-  </>;
+  const modelName = selected?.name ?? (model || emptyLabel || "选择模型");
+  const strength = effort && effortName(effort);
+  useEffect(() => {
+    if (!open) return;
+    function closeOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !picker.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
+
+  return <div className="chat-model-picker" ref={picker} onBlur={event => {
+    if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }} onKeyDown={event => {
+    if (!open || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    setOpen(false);
+    trigger.current?.focus();
+  }}>
+    <button type="button" className="chat-model-trigger" ref={trigger} aria-label="模型和思考强度"
+      aria-expanded={open} aria-controls={open ? optionsId : undefined} disabled={disabled || !models.length}
+      title={[recent && "最近使用", modelName, strength].filter(Boolean).join(" · ")} onClick={() => setOpen(value => !value)}>
+      <span>{modelName}</span>
+      {strength && <span className="chat-model-strength">{strength}</span>}
+      <ChevronDown size={14} aria-hidden="true" />
+    </button>
+    {open && <div className="chat-model-options" id={optionsId} role="group" aria-label="选择模型和思考强度">
+      <ChatSelect label="模型" value={model} disabled={disabled || !models.length} onChange={onModel}>
+        {(defaults || !model) && <option value="">{emptyLabel ?? "默认模型"}</option>}
+        {model && !selected && <option value={model}>{model}</option>}
+        {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </ChatSelect>
+      <ChatSelect label="思考强度" value={effort} disabled={disabled || !efforts.length} onChange={onEffort}>
+        <option value="" disabled={!defaults && efforts.length > 0}>
+          {emptyLabel ?? (selected?.defaultEffort ? `默认（${effortName(selected.defaultEffort)}）` : "默认")}
+        </option>
+        {effort && !efforts.includes(effort) && <option value={effort} disabled>{effortName(effort)}</option>}
+        {efforts.map(item => <option key={item} value={item}>{effortName(item)}</option>)}
+      </ChatSelect>
+      {recent && <span className="chat-model-caption">最近使用</span>}
+    </div>}
+  </div>;
 }
