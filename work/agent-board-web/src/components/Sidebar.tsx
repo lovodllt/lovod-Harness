@@ -1,4 +1,6 @@
-import { Layers, Plug, ChevronRight, Settings2 } from "lucide-react";
+import { Layers, Plug, ChevronRight, Settings2, MessageSquarePlus } from "lucide-react";
+import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import type { SubscriptionQuota, TaskStatus, Tool, ToolId } from "../types";
 import { STATUS_ORDER, STATUS_LABEL, TOOL_META } from "../format";
 import { StatusDot, ToolMark } from "./ui";
@@ -8,6 +10,7 @@ type Props = {
   quotas?: Partial<Record<ToolId, SubscriptionQuota>>;
   selected: ToolId | "all";
   onSelect: (t: ToolId | "all") => void;
+  onNewSession?: (tool: ToolId) => void;
   onSettings?: () => void;
   onSessionSettings: () => void;
   apiEnabled: boolean;
@@ -42,7 +45,23 @@ function StackBar({ counts }: { counts: Record<TaskStatus, number> }) {
   );
 }
 
-export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessionSettings, apiEnabled }: Props) {
+export function Sidebar({ tools, quotas, selected, onSelect, onNewSession, onSettings, onSessionSettings, apiEnabled }: Props) {
+  const [menu, setMenu] = useState<{ tool: ToolId; x: number; y: number; opener: HTMLButtonElement }>();
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Element && !event.target.closest(".tool-session-menu")) setMenu(undefined);
+    };
+    const close = (event: KeyboardEvent) => {
+      if (event.key === "Escape") { setMenu(undefined); menu.opener.focus(); }
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("keydown", close);
+    };
+  }, [menu]);
   const all = tools.reduce((acc, t) => {
     for (const s of STATUS_ORDER) acc[s] = (acc[s] ?? 0) + (t.counts[s] ?? 0);
     return acc;
@@ -70,7 +89,13 @@ export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessi
           : quotaSummary;
         return (
           <button key={t.id} className={`tool-item${selected === t.id ? " active" : ""}`} aria-label={name}
-            aria-description={quotaTitle || undefined} onClick={() => onSelect(t.id)}>
+            aria-description={quotaTitle || undefined} onClick={() => { setMenu(undefined); onSelect(t.id); }}
+            onContextMenu={onNewSession && (event => {
+              event.preventDefault();
+              const box = event.currentTarget.getBoundingClientRect();
+              setMenu({ tool: t.id, x: Math.min(event.clientX || box.right, window.innerWidth - 180),
+                y: Math.min(event.clientY || box.top, window.innerHeight - 48), opener: event.currentTarget });
+            })}>
             {quotaSummary ? (
               <span className="tool-quota-mark" title={quotaTitle}>
                 <ToolMark tool={t.id} />
@@ -115,6 +140,13 @@ export function Sidebar({ tools, quotas, selected, onSelect, onSettings, onSessi
           <span key={s}><StatusDot status={s} pulse={false} />{STATUS_LABEL[s]}</span>
         ))}
       </div>
+      {menu && onNewSession && createPortal(
+        <div className="task-context-menu tool-session-menu" role="menu" aria-label={`${TOOL_META[menu.tool].name} 操作`}
+          style={{ left: Math.max(4, menu.x), top: Math.max(4, menu.y) }}>
+          <button type="button" role="menuitem" autoFocus onClick={() => { setMenu(undefined); onNewSession(menu.tool); }}>
+            <MessageSquarePlus size={15} aria-hidden="true" />新建会话
+          </button>
+        </div>, document.body)}
     </nav>
   );
 }

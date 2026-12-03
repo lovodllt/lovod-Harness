@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Link2, Monitor, Moon, Search, Sun, WifiOff, Sparkles, Radar } from "lucide-react";
 import { DEMO, useSnapshot, useTimeline } from "./api";
 import { demoSnapshot } from "./mock";
-import type { Task, TaskStatus, ToolId } from "./types";
+import type { SyncDevice, Task, TaskStatus, ToolId } from "./types";
 import { ago, STATUS_LABEL, STATUS_ORDER } from "./format";
 import { Sidebar } from "./components/Sidebar";
 import { TaskList } from "./components/TaskList";
@@ -11,6 +11,7 @@ import { StatusDot } from "./components/ui";
 import { ApiSettings } from "./components/ApiSettings";
 import { SyncDevices } from "./components/SyncDevices";
 import { SessionSettings } from "./components/SessionSettings";
+import { NewSession } from "./components/NewSession";
 import { BYTES_PER_KIB, readSessionPreferences, saveSessionPreferences, sessionIsVisible } from "./sessionPreferences";
 import { buildTaskTree, expandedTasks, filterTaskTree, type TaskBranch } from "./taskTree";
 import { dictation, type DictationStatus } from "./dictation";
@@ -78,6 +79,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const [voiceStatusError, setVoiceStatusError] = useState(false);
   const [preferences, setPreferences] = useState(readSessionPreferences);
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const [launchTool, setLaunchTool] = useState<ToolId>();
+  const [waitingForLaunch, setWaitingForLaunch] = useState<string>();
+  const [openedLaunch, setOpenedLaunch] = useState<string>();
   const [device, setDevice] = useState("all");
   const [mobileDetail, setMobileDetail] = useState(() => new URLSearchParams(location.search).has("task"));
 
@@ -158,6 +162,8 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   const syncAge = data?.syncLastSeen ? ` · 最后同步 ${ago(data.syncLastSeen, now)}` : "";
   const canManageDevices = devices && !readOnly && (!syncStatus || syncStatus === "online");
   const actualDevice = devices?.some(item => item.id === device) ? device : "all";
+  const launchDevices: SyncDevice[] = (devices ?? [{ id: "local", name: "本机", online: !snap.error, local: true, launchers: data?.launchers }])
+    .filter(candidate => candidate.online && launchTool && candidate.launchers?.includes(launchTool));
   const allDeviceTasks = useMemo(() => (data?.tasks ?? []).filter(task => actualDevice === "all" || task.deviceId === actualDevice),
     [data, actualDevice]);
   const deviceTasks = useMemo(() => allDeviceTasks.filter(task => sessionIsVisible(task, now, preferences.historyDays)),
@@ -178,6 +184,27 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
   }, [tree, deviceTasks, tool, statusFilter, query, unreadFailures]);
   const navigation = useMemo(() => groups.flatMap(([, branches]) => expandedTasks(branches, collapsedBranches)),
     [groups, collapsedBranches]);
+
+  const sessionStarted = useCallback((taskId: string) => {
+    setLaunchTool(undefined);
+    setDevice("all");
+    setTool("all");
+    setQuery("");
+    setStatusFilter("all");
+    setWaitingForLaunch(taskId);
+  }, []);
+
+  useEffect(() => {
+    if (!waitingForLaunch || !tree.branches.has(waitingForLaunch)) return;
+    setSelectedId(waitingForLaunch);
+    setOpenedLaunch(waitingForLaunch);
+    setMobileDetail(true);
+    setWaitingForLaunch(undefined);
+  }, [waitingForLaunch, tree.branches]);
+
+  useEffect(() => {
+    if (openedLaunch && selectedId !== openedLaunch) setOpenedLaunch(undefined);
+  }, [openedLaunch, selectedId]);
 
   // 选择不在列表里时，自动选第一条
   useEffect(() => {
@@ -296,7 +323,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
               : syncStatus === "offline" ? <><WifiOff size={12} />远程同步暂不可用{syncAge}</>
               : syncStatus === "reconnecting" ? <>远程同步重连中{syncAge}</>
               : syncStatus === "connecting" ? "正在连接同步主机"
-              : DEMO ? "演示数据" : <><i />{snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
+              : DEMO ? "演示数据" : <><i />{waitingForLaunch ? "正在同步新会话…" : snap.at ? `${ago(snap.at, now)}同步` : "连接中"}</>}
           </span>
           {canManageDevices && <button className="icon-btn sync-top-entry" type="button" onClick={() => setDevicesOpen(true)} title="设备管理" aria-label="设备管理" aria-haspopup="dialog">
             <Monitor size={16} /><strong>设备管理</strong><span>{devices.filter(item => item.online).length}/{devices.length}</span>
@@ -318,6 +345,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
       ) : (
         <main className="layout" data-mobile-detail={mobileDetail && !!selected}>
           <Sidebar tools={sidebarTools} selected={tool} onSelect={setTool}
+            onNewSession={!readOnly && !snap.error && !DEMO ? setLaunchTool : undefined}
             quotas={actualDevice === "all" ? data?.quotas : devices?.find(item => item.id === actualDevice && item.online)?.quotas}
             onSettings={readOnly ? undefined : () => setSettingsOpen(true)} apiEnabled={data.summarizer.mode === "llm"}
             onSessionSettings={() => setSessionSettingsOpen(true)} />
@@ -344,6 +372,7 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
             {selected && <button type="button" className="mobile-back" onClick={() => setMobileDetail(false)}><ArrowLeft size={16} />任务列表</button>}
             {selected ? <TaskDetail key={selected.id} task={selected} timeline={timeline} now={now} messageLimit={preferences.userMessageLimit}
               voiceInput={voiceInput}
+              openChat={openedLaunch === selected.id}
               parentTask={parentTask} relatedTasks={selectedBranch?.children.map(branch => branch.task) ?? []} onSelectRelated={selectTask}
               connected={!snap.error && !DEMO && selected.deviceOnline !== false} /> : <div className="empty">选择左侧任务查看详情</div>}
           </section>
@@ -359,6 +388,9 @@ export default function App({ onConnectionSettings }: { onConnectionSettings?: (
         setSessionSettingsOpen(false);
       }} />}
       {devicesOpen && canManageDevices && <SyncDevices devices={devices} now={now} onClose={() => setDevicesOpen(false)} />}
+      {launchTool && <NewSession key={launchTool} tool={launchTool} devices={launchDevices}
+        preferredDevice={launchDevices.find(item => item.id === actualDevice)?.id ?? launchDevices[0]?.id ?? ""}
+        onClose={() => setLaunchTool(undefined)} onStarted={sessionStarted} />}
     </div>
   );
 }

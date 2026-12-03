@@ -145,10 +145,10 @@ function FilesCard({ files, total }: { files: Task["files"]; total: number }) {
   );
 }
 
-export function TaskDetail({ task, timeline, now, connected, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated }: {
+export function TaskDetail({ task, timeline, now, connected, messageLimit, voiceInput, parentTask, relatedTasks, onSelectRelated, openChat }: {
   task: Task; timeline: Live<Timeline>; now: number; connected: boolean; messageLimit: UserMessageLimit;
   voiceInput?: DictationStatus;
-  parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void;
+  parentTask?: Task; relatedTasks: Task[]; onSelectRelated: (id: string) => void; openChat?: boolean;
 }) {
   const selectedTimeline = timeline.data?.id === task.id ? timeline.data : undefined;
   const details = selectedTimeline?.fileChanges;
@@ -180,7 +180,7 @@ export function TaskDetail({ task, timeline, now, connected, messageLimit, voice
       <div className="detail-body">
         <div className="overview">
           <NowCard task={task} now={now} />
-          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} voiceInput={voiceInput} />
+          <SessionIntervention task={task} connected={connected} messageLimit={messageLimit} voiceInput={voiceInput} openInitially={openChat} />
           {relatedTasks.length > 0 && <details className="card related-sessions-card">
             <summary><GitFork size={14} />关联会话 <span>{relatedTasks.length}</span><ChevronRight size={14} className="related-sessions-disclosure" /></summary>
             <ul className="related-sessions">

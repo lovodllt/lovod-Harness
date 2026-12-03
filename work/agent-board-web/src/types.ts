@@ -1,5 +1,6 @@
 // 与 docs/需求与接口约定.md §3 保持一致
 export type ToolId = "codex" | "claude" | "gemini" | "dsh";
+export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string };
 export type QuotaWindow = { remainingPct: number; resetsAt?: number };
 export type SubscriptionQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow; updatedAt: number };
 export type ToolQuotas = Partial<Record<ToolId, SubscriptionQuota>>;
@@ -88,8 +89,11 @@ export type Snapshot = {
   tools: Tool[];
   tasks: Task[];
   quotas?: ToolQuotas;
+  launchers?: ToolId[];
 };
-export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas };
+export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
+export type SessionLaunchOptions = { models: SessionModel[]; cwd: string };
+export type SessionLaunchReceipt = { id: string; state: "starting" | "started" | "rejected" | "unconfirmed"; taskId?: string; detail?: string };
 
 export type Timeline = {
   id: string; steps: Step[]; truncated: boolean; limitedByLength?: boolean;
@@ -123,7 +127,8 @@ export type CodexPrompt = {
 export type CodexQuestionAnswer = { option?: number; text?: string };
 export type CodexSessionControls = {
   model?: string;
-  models: { id: string; name: string }[];
+  effort?: string;
+  models: SessionModel[];
   canChangeModel: boolean;
   steerTurnId?: string;
   modelOnSend: boolean;

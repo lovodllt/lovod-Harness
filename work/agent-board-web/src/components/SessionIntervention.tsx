@@ -1,5 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, ChevronDown, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, FileText, ImageIcon, MessageSquareText, Mic, Plus, Square, X } from "lucide-react";
 import { MessageRequestError, readEarlierMessages, selectSessionModel, sendSessionMessage, useSessionMessages } from "../api";
 import { ANDROID, loadBoardImage } from "../boardTransport";
 import { dictation, dictationError, type DictationStatus } from "../dictation";
@@ -8,6 +8,7 @@ import type { ConversationEntry, MessageAction, SessionMessage, Task } from "../
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
 import { ChatText } from "./ChatText";
+import { ChatWindow, ModelControls } from "./ChatWindow";
 import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
@@ -117,11 +118,9 @@ function mergeConversation(earlier: ConversationEntry[], latest: ConversationEnt
   return [...new Map([...earlier, ...latest].map(entry => [entry.id, entry])).values()];
 }
 
-export function SessionIntervention({ task, connected, messageLimit, voiceInput }: {
-  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus;
+export function SessionIntervention({ task, connected, messageLimit, voiceInput, openInitially = false }: {
+  task: Task; connected: boolean; messageLimit: UserMessageLimit; voiceInput?: DictationStatus; openInitially?: boolean;
 }) {
-  const titleId = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLOListElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -133,12 +132,13 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const voiceRequest = useRef<AbortController>(undefined);
   const localVoiceActive = useRef(false);
   const desktopDictationUsed = useRef(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(openInitially);
   const [showLatest, setShowLatest] = useState(false);
   const [draft, setDraft] = useState("");
   const [startingDictation, setStartingDictation] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [model, setModel] = useState("");
+  const [effort, setEffort] = useState("");
   const [changingModel, setChangingModel] = useState(false);
   const [busy, setBusy] = useState(false);
   const [received, setReceived] = useState<SessionMessage[]>([]);
@@ -197,8 +197,10 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);
   const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
   const primaryAction = pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
-  const pickedModel = model === controls?.model ? "" : model;
-  const pendingModel = controls?.modelOnSend ? pickedModel : "";
+  const chosenModel = model || controls?.model || "";
+  const chosenEffort = effort || (chosenModel === controls?.model ? controls?.effort : undefined) || "";
+  const pendingModel = controls?.modelOnSend && model !== controls.model ? model : "";
+  const pendingEffort = controls?.modelOnSend && effort !== controls.effort ? effort : "";
   const canAttachImages = history.data?.canAttachImages ?? false;
   const canAttachFiles = history.data?.canAttachFiles ?? false;
   const outgoingText = draftMessage(draft, attachments);
@@ -220,11 +222,21 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   const canSend = !history.error && !(localDictation && (recordingVoice || startingDictation))
     && (!!outgoingText || outgoingImages.length > 0 || outgoingFiles.length > 0)
     && !textTooLong && !busy && !changingModel && !readingFiles && !foundPending && !imagesUnavailable && !filesUnavailable;
-  const canSubmit = canSend && !!primaryAction && (!pendingModel || !!controls?.canChangeModel || primaryAction === "steer");
+  const canSubmit = canSend && !!primaryAction && ((!pendingModel && !pendingEffort) || !!controls?.canChangeModel || primaryAction === "steer");
   const showSteer = !!steerTurnId && !!mode && !pending.current;
   const canDictate = canDraft && !!voiceInput?.enabled && voiceInput.available;
   const voiceLabel = !voiceInput?.available ? "本机听写暂不可用" : !voiceInput.enabled ? "请在会话设置中启用麦克风输入"
     : localDictation ? (startingDictation ? "正在处理听写" : recordingVoice ? "结束并转写" : "开始听写") : "系统听写";
+
+  useEffect(() => {
+    if (openInitially) setOpen(true);
+  }, [openInitially]);
+
+  useEffect(() => {
+    if (controls?.modelOnSend || changingModel) return;
+    if (model && (!controls?.model || model === controls.model)) setModel("");
+    if (effort && (!controls?.model || effort === controls.effort)) setEffort("");
+  }, [controls?.model, controls?.effort, controls?.modelOnSend, changingModel, model, effort]);
 
   useEffect(() => {
     if (!open) desktopDictationUsed.current = false;
@@ -308,9 +320,6 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
   }
 
   useLayoutEffect(() => {
-    const panel = dialog.current;
-    if (open && panel && !panel.open) panel.showModal();
-    if (!open && panel?.open) panel.close();
     if (open && follow.current && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   }, [open, history.data, received]);
 
@@ -373,17 +382,20 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
     }
   }
 
-  async function changeModel(value: string) {
+  async function changePreferences(value: string, strength?: string) {
     pending.current = undefined;
     setModel(value);
+    setEffort(strength ?? "");
     setError("");
     if (!controls?.canChangeModel || controls.modelOnSend || !value) return;
     setChangingModel(true);
     try {
-      await selectSessionModel(task.id, value);
+      const result = await selectSessionModel(task.id, value, strength);
+      setEffort(result.effort ?? "");
     } catch (err) {
       setModel("");
-      setError(err instanceof Error ? err.message : "无法切换模型。");
+      setEffort("");
+      setError(err instanceof Error ? err.message : "无法修改模型设置。");
     } finally {
       setChangingModel(false);
     }
@@ -428,6 +440,7 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
       requestId: crypto.randomUUID(), text: outgoingText, mode: action, images: outgoingImages,
       files: outgoingFiles.length ? outgoingFiles : undefined,
       model: action === "steer" ? undefined : pendingModel || undefined,
+      effort: action === "steer" ? undefined : pendingEffort || undefined,
       expectedTurnId: action === "steer" ? steerTurnId : undefined,
     };
     const files = attachments.flatMap(file => file.kind === "image" ? [] : [{ name: file.name, text: file.kind === "text" ? file.text : undefined }]);
@@ -478,136 +491,118 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput 
         <small>{canConnect ? "查看对话并发指令" : "查看对话"}</small>
         <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
       </button>
-      <dialog className="chat-window" ref={dialog} aria-labelledby={titleId} onCancel={event => {
-        // The file input dispatches its own bubbling cancel event.
-        if (event.target !== event.currentTarget) {
-          if (event.target === filePicker.current) pickerSettledAt.current = Date.now();
-          return;
-        }
-        event.preventDefault();
-        if (Date.now() - pickerSettledAt.current > 300) setOpen(false);
-      }} onClose={event => {
-        if (!event.currentTarget.open) setOpen(false);
-      }}>
-        {open && (
-          <div className="chat-shell">
-            <header className="chat-header">
-              <ToolMark tool={task.tool} size={36} />
-              <div className="chat-heading">
-                <h2 id={titleId} title={task.title}>{task.title}</h2>
-                <div>
-                  <StatusPill status={waitingForQuestion ? "needs-you" : task.status} />
-                  <span>{TOOL_META[task.tool].name} · {task.surface}</span>
-                </div>
-              </div>
-              <button type="button" className="icon-btn chat-close" aria-label="关闭会话窗口" onClick={() => setOpen(false)}><X size={19} /></button>
-            </header>
-            <div className="chat-history">
-              <div className="chat-scroll" ref={scroller} tabIndex={0} aria-label="最近对话" onScroll={event => {
-                const list = event.currentTarget;
-                follow.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 56;
-                setShowLatest(!follow.current);
-              }}>
-                {canLoadEarlier && <div className="chat-earlier">
-                  <button type="button" className="sync-secondary" disabled={loadingEarlier} onClick={() => void loadEarlier()}>
-                    {loadingEarlier ? "正在加载…" : "加载更早消息"}
-                  </button>
-                  {earlierError && <p className="chat-log-caption" role="alert">{earlierError}</p>}
-                </div>}
-                {clipped && !canLoadEarlier && <p className="chat-log-caption">部分更早的消息无法从日志读取。</p>}
-                {!visible.length && (
-                  <p className="chat-empty" role="status">
-                    {history.loading ? "正在读取最近对话…" : history.error || !history.data?.conversation ? "暂时无法读取对话。" : "日志中暂无可显示的对话。"}
-                  </p>
-                )}
-                <ol className="chat-log" ref={log}>
-                  {presentationRows(visible).map(row => "notes" in row
-                    ? <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />
-                    : <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={row.receipt} />)}
-                </ol>
-              </div>
-              {showLatest && <button type="button" className="chat-jump" onClick={scrollToLatest}><ArrowDown size={14} />回到最新</button>}
-            </div>
-            <div className="chat-footer">
-            {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} />}
-            {canConnect ? (
-              <form onSubmit={submit} className="chat-composer" onDragOver={event => {
-                if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-              }} onDrop={event => {
-                if (event.dataTransfer.files.length) {
-                  event.preventDefault();
-                  void addFiles(Array.from(event.dataTransfer.files));
-                }
-              }}>
-                <div className="chat-composer-box">
-                  {!!attachments.length && <ul className="chat-draft-files" aria-label="待发送附件">
-                    {attachments.map(file => <li key={file.id}>
-                      {file.kind === "image" ? <img src={file.dataUrl} alt="" /> : <FileText size={18} />}
-                      <span title={file.name}>{file.name}</span>
-                      <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles} onClick={() => {
-                        pending.current = undefined;
-                        setAttachments(current => current.filter(item => item.id !== file.id));
-                        setError("");
-                      }}><X size={15} /></button>
-                    </li>)}
-                  </ul>}
-                  <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
-                    disabled={!canDraft} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
-                    onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
-                    onPaste={event => {
-                      const files = Array.from(event.clipboardData.files);
-                      if (!files.length) return;
-                      event.preventDefault();
-                      const text = event.clipboardData.getData("text/plain");
-                      if (text) {
-                        const { selectionStart, selectionEnd } = event.currentTarget;
-                        updateDraft((draft.slice(0, selectionStart) + text + draft.slice(selectionEnd)).slice(0, MAX_DRAFT_LENGTH));
-                      }
-                      void addFiles(files);
-                    }} onKeyDown={event => {
-                      if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing
-                        || composing.current || event.keyCode === 229 || desktopDictationUsed.current) return;
-                      event.preventDefault();
-                      if (canSubmit && !event.repeat) event.currentTarget.form?.requestSubmit();
-                    }} />
-                  <div className="chat-composer-actions">
-                    <input ref={filePicker} hidden type="file" multiple accept={attachmentAccept(canAttachImages, canAttachFiles)}
-                      onChange={event => {
-                        pickerSettledAt.current = Date.now();
-                        void addFiles(Array.from(event.currentTarget.files ?? []));
-                        event.currentTarget.value = "";
-                      }} />
-                    <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
-                      disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
-                    {dictation && voiceInput?.provider !== "unsupported" && <button type="button"
-                      className={`chat-attach${recordingVoice ? " recording" : ""}`} aria-label={voiceLabel} title={voiceLabel}
-                      aria-pressed={localDictation ? recordingVoice : undefined}
-                      disabled={!canDictate || busy || startingDictation} onClick={() => void startDictation()}>
-                      {recordingVoice ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
-                    </button>}
-                    {controls?.model && <label className="chat-control" title={controls.canChangeModel ? "选择后续轮次使用的模型" : "请在原客户端切换模型"}>
-                      <select aria-label="模型" value={pickedModel} disabled={!controls.canChangeModel || busy || changingModel}
-                        onChange={event => void changeModel(event.target.value)}>
-                        <option value="">{controls.models.find(item => item.id === controls.model)?.name ?? controls.model}</option>
-                        {controls.models.filter(item => item.id !== controls.model).map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-                      </select>
-                      <ChevronDown size={12} aria-hidden="true" />
-                    </label>}
-                    {showSteer && <button type="button" className="chat-steer-action"
-                      disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}
-                    <button type="submit" className="chat-send"
-                      disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
-                      <ArrowUp size={17} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-                {composerIssue && <p className="chat-error" role="alert">{composerIssue}</p>}
-              </form>
-            ) : <footer className="chat-readonly">{history.data?.reason ?? "当前会话仅支持查看。"}</footer>}
-            </div>
+      <ChatWindow open={open} tool={task.tool} title={task.title} onClose={() => setOpen(false)}
+        meta={<><StatusPill status={waitingForQuestion ? "needs-you" : task.status} /><span>{TOOL_META[task.tool].name} · {task.surface}</span></>}
+        onCancel={event => {
+          if (event.target !== event.currentTarget) {
+            if (event.target === filePicker.current) pickerSettledAt.current = Date.now();
+            return;
+          }
+          event.preventDefault();
+          if (Date.now() - pickerSettledAt.current > 300) setOpen(false);
+        }}>
+        <div className="chat-history">
+          <div className="chat-scroll" ref={scroller} tabIndex={0} aria-label="最近对话" onScroll={event => {
+            const list = event.currentTarget;
+            follow.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 56;
+            setShowLatest(!follow.current);
+          }}>
+            {canLoadEarlier && <div className="chat-earlier">
+              <button type="button" className="sync-secondary" disabled={loadingEarlier} onClick={() => void loadEarlier()}>
+                {loadingEarlier ? "正在加载…" : "加载更早消息"}
+              </button>
+              {earlierError && <p className="chat-log-caption" role="alert">{earlierError}</p>}
+            </div>}
+            {clipped && !canLoadEarlier && <p className="chat-log-caption">部分更早的消息无法从日志读取。</p>}
+            {!visible.length && (
+              <p className="chat-empty" role="status">
+                {history.loading ? "正在读取最近对话…" : history.error || !history.data?.conversation ? "暂时无法读取对话。" : "日志中暂无可显示的对话。"}
+              </p>
+            )}
+            <ol className="chat-log" ref={log}>
+              {presentationRows(visible).map(row => "notes" in row
+                ? <AssistantProcess key={`process:${row.notes[0].id}`} {...row} />
+                : <ChatBubble key={row.entry.id} {...row.entry} tool={task.tool} receipt={row.receipt} />)}
+            </ol>
           </div>
-        )}
-      </dialog>
+          {showLatest && <button type="button" className="chat-jump" onClick={scrollToLatest}><ArrowDown size={14} />回到最新</button>}
+        </div>
+        <div className="chat-footer">
+        {prompt && <SessionQuestion taskId={task.id} prompt={prompt} key={prompt.id} />}
+        {canConnect ? (
+          <form onSubmit={submit} className="chat-composer" onDragOver={event => {
+            if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+          }} onDrop={event => {
+            if (event.dataTransfer.files.length) {
+              event.preventDefault();
+              void addFiles(Array.from(event.dataTransfer.files));
+            }
+          }}>
+            <div className="chat-composer-box">
+              {!!attachments.length && <ul className="chat-draft-files" aria-label="待发送附件">
+                {attachments.map(file => <li key={file.id}>
+                  {file.kind === "image" ? <img src={file.dataUrl} alt="" /> : <FileText size={18} />}
+                  <span title={file.name}>{file.name}</span>
+                  <button type="button" aria-label={`移除 ${file.name}`} disabled={busy || readingFiles} onClick={() => {
+                    pending.current = undefined;
+                    setAttachments(current => current.filter(item => item.id !== file.id));
+                    setError("");
+                  }}><X size={15} /></button>
+                </li>)}
+              </ul>}
+              {controls && (controls.model || controls.models.length > 0) && <div className="chat-config" title={controls.canChangeModel ? "设置后续发送的模型和思考强度" : "请在原客户端修改模型设置"}>
+                <ModelControls models={controls.models} model={chosenModel} effort={chosenEffort} defaults={controls.modelOnSend && !controls.model}
+                  disabled={!controls.canChangeModel || busy || changingModel}
+                  onModel={value => void changePreferences(value, controls.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
+                  onEffort={value => void changePreferences(chosenModel, value || undefined)} />
+              </div>}
+              <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
+                disabled={!canDraft} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
+                onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}
+                onPaste={event => {
+                  const files = Array.from(event.clipboardData.files);
+                  if (!files.length) return;
+                  event.preventDefault();
+                  const text = event.clipboardData.getData("text/plain");
+                  if (text) {
+                    const { selectionStart, selectionEnd } = event.currentTarget;
+                    updateDraft((draft.slice(0, selectionStart) + text + draft.slice(selectionEnd)).slice(0, MAX_DRAFT_LENGTH));
+                  }
+                  void addFiles(files);
+                }} onKeyDown={event => {
+                  if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing
+                    || composing.current || event.keyCode === 229 || desktopDictationUsed.current) return;
+                  event.preventDefault();
+                  if (canSubmit && !event.repeat) event.currentTarget.form?.requestSubmit();
+                }} />
+              <div className="chat-composer-actions">
+                <input ref={filePicker} hidden type="file" multiple accept={attachmentAccept(canAttachImages, canAttachFiles)}
+                  onChange={event => {
+                    pickerSettledAt.current = Date.now();
+                    void addFiles(Array.from(event.currentTarget.files ?? []));
+                    event.currentTarget.value = "";
+                  }} />
+                <button type="button" className="chat-attach" aria-label="添加附件" title={canAttachFiles ? "添加文本、文档或图片" : canAttachImages ? "添加图片或文本文件" : "添加文本文件"}
+                  disabled={!mode || busy || readingFiles} onClick={() => filePicker.current?.click()}><Plus size={18} aria-hidden="true" /></button>
+                {dictation && voiceInput?.provider !== "unsupported" && <button type="button"
+                  className={`chat-attach${recordingVoice ? " recording" : ""}`} aria-label={voiceLabel} title={voiceLabel}
+                  aria-pressed={localDictation ? recordingVoice : undefined}
+                  disabled={!canDictate || busy || startingDictation} onClick={() => void startDictation()}>
+                  {recordingVoice ? <Square size={15} aria-hidden="true" /> : <Mic size={17} aria-hidden="true" />}
+                </button>}
+                {showSteer && <button type="button" className="chat-steer-action"
+                  disabled={!canSend} onClick={() => void sendDraft("steer")}>引导本轮</button>}
+                <button type="submit" className="chat-send"
+                  disabled={!canSubmit} aria-label={submitLabel} title={submitLabel}>
+                  <ArrowUp size={17} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            {composerIssue && <p className="chat-error" role="alert">{composerIssue}</p>}
+          </form>
+        ) : <footer className="chat-readonly">{history.data?.reason ?? "当前会话仅支持查看。"}</footer>}
+        </div>
+      </ChatWindow>
     </>
   );
 }

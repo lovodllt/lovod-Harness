@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { demoSnapshot, demoTimeline } from "./mock";
 import { ANDROID, boardFetch } from "./boardTransport";
-import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline } from "./types";
+import type { CodexQuestionAnswer, ConversationEntry, MessageAction, SessionLaunchOptions, SessionLaunchReceipt, SessionMessage, SessionMessages, Snapshot, SyncDevice, Timeline, ToolId } from "./types";
 
 export const DEMO = !ANDROID && new URLSearchParams(location.search).has("demo");
 const POLL_MS = 3000;
@@ -141,14 +141,37 @@ async function postSessionAction<T>(id: string, body: unknown) {
 
 export const sendSessionMessage = (id: string, body: {
   requestId: string; text: string; mode: MessageAction; images?: string[]; files?: { name: string; data: string }[];
-  model?: string; expectedTurnId?: string;
+  model?: string; effort?: string; expectedTurnId?: string;
 }) => postSessionAction<SessionMessage>(id, body);
 
 export const answerSessionQuestion = (id: string, questionId: string, answers: Record<string, CodexQuestionAnswer>) =>
   postSessionAction<{ confirmed: boolean; queued?: boolean }>(id, { type: "answer", questionId, answers });
 
-export const selectSessionModel = (id: string, model: string) =>
-  postSessionAction<{ model: string }>(id, { type: "model", model });
+export const selectSessionModel = (id: string, model: string, effort?: string) =>
+  postSessionAction<{ model: string; effort?: string }>(id, { type: "model", model, effort });
+
+const launchUrl = (device: string, tool: ToolId) => "/api/v2/session-launch/" + encodeURIComponent(device) + "/" + tool;
+
+export function readSessionLaunchOptions(device: string, tool: ToolId, signal: AbortSignal) {
+  return getJson<SessionLaunchOptions>(launchUrl(device, tool), withTimeout(14_000, signal));
+}
+
+export function readSessionLaunchReceipt(device: string, tool: ToolId, requestId: string, signal: AbortSignal) {
+  return getJson<SessionLaunchReceipt>(launchUrl(device, tool) + "?" + new URLSearchParams({ requestId }), withTimeout(14_000, signal));
+}
+
+export async function startSession(device: string, tool: ToolId, body: { requestId: string; text: string; model?: string; effort?: string }) {
+  const response = await boardFetch(launchUrl(device, tool), {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Agent-Lookout-Action": "board-session-launch" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
+  });
+  const result = await response.json();
+  if (!response.ok) {
+    if (response.status >= 500) throw new Error("暂未收到新建会话的回执。");
+    throw new MessageRequestError(result.error ?? "无法新建会话。");
+  }
+  return result as SessionLaunchReceipt;
+}
 
 export const readSyncInfo = (signal?: AbortSignal) =>
   getJson<{ devices: SyncDevice[]; url: string; bundle?: string }>("/api/sync/devices", signal);
