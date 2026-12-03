@@ -139,4 +139,5 @@ export type SessionMessages = {
   mode?: MessageMode; canDraft?: boolean; reason?: string; messages: SessionMessage[]; conversation?: ConversationEntry[];
   conversationClipped?: boolean; previousCursor?: string; canAttachImages?: boolean; canAttachFiles?: boolean;
   controls?: CodexSessionControls; asyncPrompts?: CodexPrompt[];
+  modelDetails?: { model?: string; effort?: string; source: "current" | "recent" };
 };

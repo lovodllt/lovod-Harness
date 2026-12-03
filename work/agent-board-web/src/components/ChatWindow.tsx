@@ -35,7 +35,7 @@ export function ChatWindow({ open, tool, title, meta, children, onClose, onCance
 }
 
 const effortLabels: Record<string, string> = { none: "无", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
-const effortName = (effort: string) => effortLabels[effort] ?? effort;
+export const effortName = (effort: string) => effortLabels[effort] ?? effort;
 
 export function ChatSelect({ label, value, disabled, onChange, children }: {
   label: string; value: string; disabled?: boolean; onChange: (value: string) => void; children: ReactNode;
@@ -61,10 +61,11 @@ export function ModelControls({ models, model, effort, disabled, onModel, onEffo
       {model && !selected && <option value={model}>{model}</option>}
       {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </ChatSelect>
-    <ChatSelect label="思考强度" value={efforts.includes(effort) ? effort : ""} disabled={disabled || !efforts.length} onChange={onEffort}>
+    <ChatSelect label="思考强度" value={effort} disabled={disabled || !efforts.length} onChange={onEffort}>
       <option value="" disabled={!defaults && efforts.length > 0}>
         {emptyLabel ?? (selected?.defaultEffort ? `默认（${effortName(selected.defaultEffort)}）` : "默认")}
       </option>
+      {effort && !efforts.includes(effort) && <option value={effort} disabled>{effortName(effort)}</option>}
       {efforts.map(item => <option key={item} value={item}>{effortName(item)}</option>)}
     </ChatSelect>
   </>;

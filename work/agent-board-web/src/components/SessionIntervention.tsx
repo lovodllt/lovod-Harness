@@ -8,7 +8,7 @@ import type { ConversationEntry, MessageAction, SessionMessage, Task } from "../
 import { CONVERSATION_PAGE_USERS, type UserMessageLimit } from "../sessionPreferences";
 import { StatusPill, ToolMark } from "./ui";
 import { ChatText } from "./ChatText";
-import { ChatWindow, ModelControls } from "./ChatWindow";
+import { ChatWindow, effortName, ModelControls } from "./ChatWindow";
 import { SessionQuestion } from "./SessionQuestion";
 import { attachmentAccept, draftMessage, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, MAX_DRAFT_LENGTH, readDraftAttachment, type DraftAttachment } from "./chatDraft";
 
@@ -191,14 +191,18 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   const visible = userStart < 0 ? [] : ordered.slice(userStart);
   const foundPending = pending.current && messages.some(item => item.id === pending.current?.requestId);
   const controls = history.data?.controls;
+  const reported = history.data?.modelDetails ?? (controls?.model || controls?.effort
+    ? { model: controls.model, effort: controls.effort, source: "current" as const } : undefined);
+  const reportedModelName = controls?.models.find(item => item.id === reported?.model)?.name ?? reported?.model;
+  const modelCaption = [reportedModelName && `模型 ${reportedModelName}`, reported?.effort && `思考强度 ${effortName(reported.effort)}`].filter(Boolean).join(" · ");
   const prompt = controls?.prompts[0] ?? history.data?.asyncPrompts?.[0];
   const waitingForQuestion = !!prompt || !!controls?.waitingOnQuestion || task.waiting?.reason === "question";
   const mode = canConnect && !history.error ? history.data?.mode : undefined;
   const canDraft = canConnect && Boolean(history.data?.canDraft || history.data?.mode);
   const steerTurnId = canConnect && !history.error && !waitingForQuestion ? controls?.steerTurnId : undefined;
   const primaryAction = pending.current?.mode ?? mode ?? (steerTurnId ? "steer" : undefined);
-  const chosenModel = model || controls?.model || "";
-  const chosenEffort = effort || (chosenModel === controls?.model ? controls?.effort : undefined) || "";
+  const chosenModel = model || reported?.model || "";
+  const chosenEffort = model ? effort : reported?.effort ?? "";
   const pendingModel = controls?.modelOnSend && model !== controls.model ? model : "";
   const pendingEffort = controls?.modelOnSend && effort !== controls.effort ? effort : "";
   const canAttachImages = history.data?.canAttachImages ?? false;
@@ -233,9 +237,10 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
   }, [openInitially]);
 
   useEffect(() => {
-    if (controls?.modelOnSend || changingModel) return;
-    if (model && (!controls?.model || model === controls.model)) setModel("");
-    if (effort && (!controls?.model || effort === controls.effort)) setEffort("");
+    if (!controls?.modelOnSend && !changingModel && model && model === controls?.model && (!effort || effort === controls?.effort)) {
+      setModel("");
+      setEffort("");
+    }
   }, [controls?.model, controls?.effort, controls?.modelOnSend, changingModel, model, effort]);
 
   useEffect(() => {
@@ -492,7 +497,11 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
         <ArrowUpRight size={15} className="chat-entry-arrow" aria-hidden="true" />
       </button>
       <ChatWindow open={open} tool={task.tool} title={task.title} onClose={() => setOpen(false)}
-        meta={<><StatusPill status={waitingForQuestion ? "needs-you" : task.status} /><span>{TOOL_META[task.tool].name} · {task.surface}</span></>}
+        meta={<><StatusPill status={waitingForQuestion ? "needs-you" : task.status} /><span>{TOOL_META[task.tool].name} · {task.surface}</span>
+          {modelCaption && !(canConnect && controls?.canChangeModel) && <span className="chat-model-caption">
+            {reported?.source === "recent" && "最近使用 · "}{modelCaption}
+          </span>}
+        </>}
         onCancel={event => {
           if (event.target !== event.currentTarget) {
             if (event.target === filePicker.current) pickerSettledAt.current = Date.now();
@@ -550,11 +559,12 @@ export function SessionIntervention({ task, connected, messageLimit, voiceInput,
                   }}><X size={15} /></button>
                 </li>)}
               </ul>}
-              {controls && (controls.model || controls.models.length > 0) && <div className="chat-config" title={controls.canChangeModel ? "设置后续发送的模型和思考强度" : "请在原客户端修改模型设置"}>
-                <ModelControls models={controls.models} model={chosenModel} effort={chosenEffort} defaults={controls.modelOnSend && !controls.model}
-                  disabled={!controls.canChangeModel || busy || changingModel}
+              {controls?.canChangeModel && <div className="chat-config" title="设置后续发送的模型和思考强度">
+                <ModelControls models={controls.models} model={chosenModel} effort={chosenEffort} defaults={controls.modelOnSend && !reported?.model}
+                  emptyLabel={model ? "未选择" : "未读取到"} disabled={busy || changingModel || Boolean(history.error)}
                   onModel={value => void changePreferences(value, controls.models.find(item => item.id === value)?.efforts?.includes(chosenEffort) ? chosenEffort : undefined)}
                   onEffort={value => void changePreferences(chosenModel, value || undefined)} />
+                {reported?.source === "recent" && !model && <span className="chat-model-caption">最近使用</span>}
               </div>}
               <textarea ref={textarea} aria-label="给当前会话的指令" placeholder={composerPlaceholder} rows={1} maxLength={MAX_DRAFT_LENGTH}
                 disabled={!canDraft} readOnly={busy} value={draft} onChange={event => updateDraft(event.target.value)}
