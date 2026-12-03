@@ -92,7 +92,7 @@ export type Snapshot = {
   launchers?: ToolId[];
 };
 export type SyncDevice = { id: string; name: string; local: boolean; online: boolean; reconnecting?: boolean; lastSeen?: number; quotas?: ToolQuotas; launchers?: ToolId[] };
-export type SessionLaunchOptions = { models: SessionModel[]; cwd: string; defaultEfforts?: string[] };
+export type SessionLaunchOptions = { models: SessionModel[]; cwd: string };
 export type SessionLaunchReceipt = { id: string; state: "starting" | "started" | "rejected" | "unconfirmed"; taskId?: string; detail?: string };
 
 export type Timeline = {

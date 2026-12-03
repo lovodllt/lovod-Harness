@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { antigravityAvailable, startAntigravityMessage } from './antigravitySend.ts';
-import { codexLaunchModels, codexModelOptions, preferConfiguredCodexModel, startCodexSession } from './codexControls.ts';
+import { codexLaunchModels, codexModelOptions, startCodexSession } from './codexControls.ts';
 import { CodexRpcError, localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
 import { sessionIdOf as dshSessionId } from '../agent-lookout/src/collector/adapters/deepseek-harness/toSession.ts';
 import type { SessionModel, ToolId } from './types.ts';
@@ -20,12 +20,7 @@ const safeEffort = /^[a-z][a-z0-9_-]{0,24}$/;
 type Prompt = { id: string; text: string; model?: string; effort?: string };
 type LaunchResult = { state: 'started' | 'rejected' | 'unconfirmed'; taskId?: string; detail?: string };
 type LaunchRow = { id: string; tool: ToolId; digest: string; state: LaunchResult['state'] | 'starting'; task_id?: string; detail?: string };
-type Adapter = {
-  available: () => Promise<boolean>;
-  models: () => Promise<SessionModel[]>;
-  defaultEfforts?: (models: SessionModel[]) => string[] | Promise<string[]>;
-  start: (message: Prompt) => Promise<LaunchResult>;
-};
+type Adapter = { available: () => Promise<boolean>; models: () => Promise<SessionModel[]>; start: (message: Prompt) => Promise<LaunchResult> };
 
 export class SessionLaunchError extends Error {
   constructor(message: string, readonly status = 409) { super(message); }
@@ -115,7 +110,6 @@ function codexCliModels() {
     const write = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
     const timer = setTimeout(() => finish([]), 7000);
     let settled = false;
-    let configuredModel: string | undefined;
     function finish(models: SessionModel[]) {
       if (settled) return;
       settled = true;
@@ -132,14 +126,9 @@ function codexCliModels() {
         const event = JSON.parse(line);
         if (event.id === 1 && event.result) {
           write({ method: 'initialized' });
-          write({ id: 2, method: 'config/read', params: { cwd: homedir(), includeLayers: false } });
+          write({ id: 2, method: 'model/list', params: { limit: 100 } });
         }
-        if (event.id === 2) {
-          configuredModel = event.result?.config?.model;
-          write({ id: 3, method: 'model/list', params: { limit: 100 } });
-        }
-        if (event.id === 3) finish(preferConfiguredCodexModel(
-          codexModelOptions(Array.isArray(event.result?.data) ? event.result.data : []), configuredModel));
+        if (event.id === 2) finish(codexModelOptions(Array.isArray(event.result?.data) ? event.result.data : []));
       } catch { /* Ignore non-events from the CLI. */ }
     });
     write({ id: 1, method: 'initialize', params: { clientInfo: { name: 'lovod_lookout', version: '0.1.0' }, capabilities: { experimentalApi: true } } });
@@ -153,17 +142,12 @@ async function codexCliAvailable() {
 }
 
 const claudeHelp = () => cliOutput('claude', ['--help']).then(result => result.help).catch(() => '');
-const claudeEfforts = (help: string) => help.includes('--effort') ? ['low', 'medium', 'high'] : [];
-const antigravityDefaultEfforts = () => cliOutput('agy', ['--help']).then(({ help }) =>
-  (/^\s*--effort\s+[^\n]*\(([^()\r\n]+)\)/m.exec(help)?.[1] ?? '').split('|').map(value => value.trim()).filter(value => safeEffort.test(value)),
-() => []);
 export const antigravityLaunchModels = onceModels(() => cliOutput('agy', ['models'], 8000)
   .then(result => antigravityModels(result.stdout)).catch(() => []));
 const adapters: Record<ToolId, Adapter> = {
   codex: {
     available: async () => await localCodexAvailable() || await codexCliAvailable(),
     models: onceModels(async () => await codexLaunchModels().catch(() => codexCliModels())),
-    defaultEfforts: models => models.find(model => model.isDefault)?.efforts ?? [],
     async start(message) {
       if (await localCodexAvailable()) return startCodexSession(message);
       const { model, effort, text } = message;
@@ -175,10 +159,9 @@ const adapters: Record<ToolId, Adapter> = {
     },
   },
   gemini: {
-    available: antigravityAvailable, models: antigravityLaunchModels, defaultEfforts: antigravityDefaultEfforts,
+    available: antigravityAvailable, models: antigravityLaunchModels,
     async start({ text, model, effort }) {
-      const result = await startAntigravityMessage(undefined, homedir(), text, 'agy', model && effort ? model + '-' + effort : model,
-        model ? undefined : effort).started;
+      const result = await startAntigravityMessage(undefined, homedir(), text, 'agy', model && effort ? model + '-' + effort : model).started;
       if (result.conversationId && (result.state === 'processing' || result.state === 'completed')) {
         return { state: 'started', taskId: 'antigravity-cli:' + result.conversationId };
       }
@@ -194,10 +177,9 @@ const adapters: Record<ToolId, Adapter> = {
     models: onceModels(async () => {
       const help = await claudeHelp();
       if (!help.includes('--model')) return [];
-      const efforts = claudeEfforts(help);
+      const efforts = help.includes('--effort') ? ['low', 'medium', 'high'] : undefined;
       return [{ id: 'sonnet', name: 'Sonnet', efforts }, { id: 'opus', name: 'Opus', efforts }, { id: 'haiku', name: 'Haiku' }];
     }),
-    defaultEfforts: async () => claudeEfforts(await claudeHelp()),
     start({ id, text, model, effort }) {
       return startCli('claude', ['--print', '--verbose', '--output-format', 'stream-json', '--session-id', id,
         ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : [])], text,
@@ -256,9 +238,7 @@ export function createSessionLaunches(path = defaultStore(), providers = adapter
     available,
     async options(tool: ToolId) {
       if (!(await available()).includes(tool)) throw new SessionLaunchError('这台电脑暂不支持从看板启动此工具。', 503);
-      const adapter = providers[tool];
-      const models = await adapter.models();
-      return { cwd: homedir(), models, defaultEfforts: await adapter.defaultEfforts?.(models) ?? [] };
+      return { cwd: homedir(), models: await providers[tool].models() };
     },
     receipt(tool: ToolId, id: string) {
       if (!uuid.test(id)) throw new SessionLaunchError('新建请求格式不正确。', 400);
@@ -273,7 +253,7 @@ export function createSessionLaunches(path = defaultStore(), providers = adapter
         throw new SessionLaunchError('请输入不超过 8000 个字符的首条消息。', 400);
       }
       if ((body.model !== undefined && (typeof body.model !== 'string' || !safeModel.test(body.model)))
-        || (body.effort !== undefined && (typeof body.effort !== 'string' || !safeEffort.test(body.effort)))) {
+        || (body.effort !== undefined && (typeof body.effort !== 'string' || !safeEffort.test(body.effort) || !body.model))) {
         throw new SessionLaunchError('模型或思考强度格式不正确。', 400);
       }
       const prompt: Prompt = { id: body.requestId.toLowerCase(), text, model: body.model as string | undefined, effort: body.effort as string | undefined };
@@ -294,9 +274,6 @@ export function createSessionLaunches(path = defaultStore(), providers = adapter
               throw new SessionLaunchError('所选模型或思考强度已不可用。');
             }
             prompt.effort ??= selected.defaultEffort;
-          } else if (prompt.effort) {
-            const efforts = await adapter.defaultEfforts?.(await adapter.models());
-            if (!efforts?.includes(prompt.effort)) throw new SessionLaunchError('默认模型不支持所选思考强度。');
           }
           return adapter.start(prompt);
         })().then(finish, error => finish(error instanceof SessionLaunchError || error instanceof CodexRpcError

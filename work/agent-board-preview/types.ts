@@ -3,7 +3,7 @@ import type { AsyncPrompt } from './asyncQuestions.ts';
 
 export type BoardSession = Session & { attachedTo?: string };
 export type ToolId = 'codex' | 'claude' | 'gemini' | 'dsh';
-export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string; isDefault?: boolean };
+export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string };
 export type QuotaWindow = { remainingPct: number; resetsAt?: number };
 export type SubscriptionQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow; updatedAt: number };
 export type ToolQuotas = Partial<Record<ToolId, SubscriptionQuota>>;

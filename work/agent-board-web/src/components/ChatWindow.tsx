@@ -49,23 +49,22 @@ export function ChatSelect({ label, value, disabled, onChange, children }: {
   </label>;
 }
 
-export function ModelControls({ models, model, effort, disabled, onModel, onEffort, defaults, defaultEfforts }: {
-  models: SessionModel[]; model: string; effort: string; disabled?: boolean; defaults?: boolean;
-  defaultEfforts?: string[];
+export function ModelControls({ models, model, effort, disabled, onModel, onEffort, defaults, emptyLabel }: {
+  models: SessionModel[]; model: string; effort: string; disabled?: boolean; defaults?: boolean; emptyLabel?: string;
   onModel: (model: string) => void; onEffort: (effort: string) => void;
 }) {
   const selected = models.find(item => item.id === model);
-  const efforts = (model ? selected?.efforts : defaultEfforts) ?? [];
-  const effortPlaceholder = selected?.defaultEffort ? `默认（${effortName(selected.defaultEffort)}）`
-    : !model && !efforts.length && models.some(item => item.efforts?.length) ? "选择模型后可调整" : "默认";
+  const efforts = selected?.efforts ?? [];
   return <>
     <ChatSelect label="模型" value={model} disabled={disabled || !models.length} onChange={onModel}>
-      {(defaults || !model) && <option value="">默认模型</option>}
+      {(defaults || !model) && <option value="">{emptyLabel ?? "默认模型"}</option>}
       {model && !selected && <option value={model}>{model}</option>}
       {models.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
     </ChatSelect>
     <ChatSelect label="思考强度" value={efforts.includes(effort) ? effort : ""} disabled={disabled || !efforts.length} onChange={onEffort}>
-      <option value="" disabled={!defaults && efforts.length > 0}>{effortPlaceholder}</option>
+      <option value="" disabled={!defaults && efforts.length > 0}>
+        {emptyLabel ?? (selected?.defaultEffort ? `默认（${effortName(selected.defaultEffort)}）` : "默认")}
+      </option>
       {efforts.map(item => <option key={item} value={item}>{effortName(item)}</option>)}
     </ChatSelect>
   </>;
