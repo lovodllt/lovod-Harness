@@ -9,6 +9,31 @@ const stamp = (offset: number) => new Date(epoch + offset).toISOString();
 const jsonl = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n');
 const codex = (offset: number, payload: Record<string, unknown>, type = 'event_msg') => ({ timestamp: stamp(offset), ordinal: offset, type, payload });
 
+test('session model display uses the latest provider metadata without guessing effort', () => {
+  const codexRows = [
+    codex(0, { model: 'gpt-old', effort: 'low' }, 'turn_context'),
+    codex(1, { model: 'gpt-current', effort: 'ultra' }, 'turn_context'),
+  ];
+  assert.deepEqual(parseCodex(jsonl(codexRows)).modelUsage, { model: 'gpt-current', effort: 'ultra' });
+  const rolledBack = [...codexRows, codex(2, { type: 'thread_rolled_back' })];
+  assert.equal(parseCodex(jsonl(rolledBack)).modelUsage, undefined);
+
+  const planner = { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: stamp(1), model: 'gemini-hydrogen-tiered-xhigh' };
+  assert.deepEqual(parseAntigravity(jsonl([planner])).modelUsage, { model: 'gemini-hydrogen-tiered', effort: 'xhigh' });
+  const routed = { ...planner, step_index: 2, created_at: stamp(2), model: 'orchestrator' };
+  assert.deepEqual(parseAntigravity(jsonl([planner, routed])).modelUsage, { model: 'orchestrator', effort: undefined });
+
+  const assistant = { type: 'assistant', timestamp: stamp(1), message: { role: 'assistant', model: 'claude-sonnet' } };
+  const sidechain = { ...assistant, isSidechain: true, message: { ...assistant.message, model: 'claude-haiku' } };
+  const synthetic = { ...assistant, message: { ...assistant.message, model: '<synthetic>' } };
+  const apiError = { ...sidechain, isSidechain: false, isApiErrorMessage: true };
+  assert.deepEqual(parseClaude(jsonl([assistant, sidechain, synthetic, apiError])).modelUsage, { model: 'claude-sonnet', effort: undefined });
+
+  const gemini = { id: 'a', type: 'gemini', timestamp: stamp(1), model: 'gemini-old' };
+  const update = { $patch: { id: 'a', model: 'gemini-new' } };
+  assert.deepEqual(parseGeminiCli(jsonl([gemini, update])).modelUsage, { model: 'gemini-new', effort: undefined });
+});
+
 test('§4.2 semantic titles name the action and object', () => {
   assert.equal(describeCommand('pytest -q tests/').title, '跑测试 pytest tests/');
   assert.equal(describeCommand('rg -n "foo" src').title, '搜索代码 "foo"');

@@ -4,6 +4,7 @@ import type { AsyncPrompt } from './asyncQuestions.ts';
 export type BoardSession = Session & { attachedTo?: string };
 export type ToolId = 'codex' | 'claude' | 'gemini' | 'dsh';
 export type SessionModel = { id: string; name: string; efforts?: string[]; defaultEffort?: string };
+export type SessionModelDetails = { model?: string; effort?: string; source: 'current' | 'recent' };
 export type QuotaWindow = { remainingPct: number; resetsAt?: number };
 export type SubscriptionQuota = { fiveHour?: QuotaWindow; weekly?: QuotaWindow; updatedAt: number };
 export type ToolQuotas = Partial<Record<ToolId, SubscriptionQuota>>;
@@ -30,6 +31,7 @@ export type Activity = {
   current?: Step; lastMessage?: { text: string; at: number }; turn?: { startedAt: number; endedAt?: number; index?: number };
   outcome?: 'done' | 'failed' | 'aborted'; failure?: string; waiting?: Waiting; stats: Stats;
   files?: FileChange[]; tokens?: { input?: number; output?: number; contextPct?: number };
+  modelUsage?: { model?: string; effort?: string };
   conversation?: ConversationEntry[];
   conversationClipped?: boolean;
   messageEvidence?: MessageEvidence[];

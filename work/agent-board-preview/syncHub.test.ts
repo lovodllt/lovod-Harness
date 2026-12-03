@@ -23,13 +23,14 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
   const localQuota = { updatedAt: Date.now(), weekly: { remainingPct: 70 } };
   const remoteQuota = { updatedAt: Date.now(), fiveHour: { remainingPct: 25 } };
   const conversation = [{ role: 'user', text: 'Test message' }];
+  const modelDetails = { model: 'gpt-example', effort: 'high', source: 'current' };
   const fileChanges = { files: [{ path: 'C:\\repo\\src\\edited.ts', op: 'modify' }], total: 1, turnStartedAt: Date.now() };
   const board = createServer((request, response) => {
     if (request.url === '/') { response.end('lovod-lookout'); return; }
     response.setHeader('Content-Type', 'application/json');
     const body = request.url === '/api/v2/snapshot'
       ? { tasks: [task], tools: [], summarizer: { mode: 'rules' }, quotas: { codex: localQuota } }
-      : request.url?.endsWith('/messages') ? { conversation, messages: [{ text: 'Queued text' }], mode: 'queue', controls: {} }
+      : request.url?.endsWith('/messages') ? { conversation, modelDetails, messages: [{ text: 'Queued text' }], mode: 'queue', controls: {} }
       : { steps: [{ title: 'Test step' }] };
     response.end(JSON.stringify(body));
   });
@@ -82,7 +83,7 @@ test('the read-only listener exposes task data and blocks controls, pairing and 
     assert.equal(await (await request(view, '/')).text(), 'lovod-lookout');
     assert.deepEqual((await (await request(view, taskPath + '/timeline')).json()).steps, [{ title: 'Test step' }]);
     assert.deepEqual(await (await request(view, taskPath + '/messages')).json(), {
-      conversation, messages: [], reason: '当前入口仅支持查看。',
+      conversation, modelDetails, messages: [], reason: '当前入口仅支持查看。',
     });
     assert.equal((await (await request(hub, taskPath + '/messages')).json()).mode, 'queue');
     const brandedHost = 'lovod-lookout.localhost:' + hubPort;

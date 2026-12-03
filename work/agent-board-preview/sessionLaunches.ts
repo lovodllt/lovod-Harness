@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { antigravityAvailable, startAntigravityMessage } from './antigravitySend.ts';
 import { codexLaunchModels, codexModelOptions, startCodexSession } from './codexControls.ts';
 import { CodexRpcError, localCodexAvailable, usesLocalCodexHome } from './codexRpc.ts';
+import { antigravityModelVariant } from './sessionModel.ts';
 import { sessionIdOf as dshSessionId } from '../agent-lookout/src/collector/adapters/deepseek-harness/toSession.ts';
 import type { SessionModel, ToolId } from './types.ts';
 
@@ -45,7 +46,7 @@ export function antigravityModels(text: string) {
   for (const line of text.split(/\r?\n/)) {
     const [key, label] = line.trim().split('\t');
     if (!safeModel.test(key) || !label?.trim()) continue;
-    const variant = /^(.+)-(minimal|low|medium|high|xhigh|max)$/.exec(key);
+    const variant = antigravityModelVariant(key);
     if (!variant) {
       models.set(key, { id: key, name: label.trim() });
       continue;

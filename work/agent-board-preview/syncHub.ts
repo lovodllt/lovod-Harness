@@ -17,7 +17,7 @@ import {
 } from './syncProtocol.ts';
 import { limitTimeline, parseTimelineBytes } from './timelineBudget.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
-import type { Snapshot, Step, ToolQuotas } from './types.ts';
+import type { SessionModelDetails, Snapshot, Step, ToolQuotas } from './types.ts';
 
 const origin = boardOrigin(process.env.BOARD_SYNC_BOARD);
 const port = Number(process.env.BOARD_SYNC_PORT ?? 4781);
@@ -195,7 +195,7 @@ function remoteRequest(device: string, request: BoardRequest, signal?: AbortSign
 }
 
 function rewriteChatImages(data: unknown, native: string, visibleId: string) {
-  const value = data as { conversation?: { images?: (string | null)[] }[]; conversationClipped?: boolean; previousCursor?: string };
+  const value = data as { conversation?: { images?: (string | null)[] }[]; conversationClipped?: boolean; previousCursor?: string; modelDetails?: SessionModelDetails };
   const original = '/api/v2/tasks/' + encodeURIComponent(native) + '/chat-image?';
   const revised = '/api/v2/tasks/' + encodeURIComponent(visibleId) + '/chat-image?';
   if (Array.isArray(value?.conversation)) {
@@ -265,6 +265,7 @@ async function forwardTask(request: IncomingMessage, response: ServerResponse, u
       conversation: data.conversation,
       conversationClipped: data.conversationClipped,
       previousCursor: data.previousCursor,
+      modelDetails: data.modelDetails,
       messages: [], reason: '当前入口仅支持查看。',
     } : data);
   } else {

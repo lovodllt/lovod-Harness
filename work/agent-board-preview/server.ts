@@ -18,8 +18,9 @@ import { readStatuslineQuotas } from './statuslineQuota.ts';
 import { readAntigravityQuota } from './antigravityQuota.ts';
 import { compactQuotas } from './quotaSnapshot.ts';
 import { antigravityLaunchModels, createSessionLaunches, SessionLaunchError } from './sessionLaunches.ts';
+import { readModelSelection } from './sessionModel.ts';
 import { SESSION_LAUNCH_BODY_LIMIT, SESSION_LAUNCH_HEADER, sessionLaunchRoute } from './syncProtocol.ts';
-import type { Activity, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
+import type { Activity, SessionModelDetails, Snapshot, SubscriptionQuota, Task, ToolId, ToolQuotas } from './types.ts';
 
 const dist = fileURLToPath(new URL('../agent-board-web/dist', import.meta.url));
 const port = process.env.BOARD_PORT ?? '4780';
@@ -233,8 +234,11 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     before ? undefined : codexControls(task), before ? undefined : codexQueue(task),
   ]);
   if (before && detail.status !== 200) { json(response, detail.status, detail.body); return; }
-  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions'> & { previousCursor?: string } : undefined;
+  const data = detail.status === 200 ? detail.body as MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string } : undefined;
   const result = before ? { messages: [] } : await messages.list(task, data, queue);
+  const nativeModel = readModelSelection(codex?.model, codex?.effort);
+  const modelDetails: SessionModelDetails | undefined = nativeModel ? { ...nativeModel, source: 'current' }
+    : data?.modelUsage ? { ...data.modelUsage, source: 'recent' } : undefined;
   const controls = codex ?? (!before && task.tool === 'gemini' && task.surface === 'Antigravity CLI' && 'mode' in result && result.mode
     ? await antigravityLaunchModels().then(models => ({
       models, canChangeModel: models.length > 0, modelOnSend: true, waitingOnQuestion: false, prompts: [],
@@ -254,7 +258,7 @@ async function taskMessages(request: IncomingMessage, response: ServerResponse, 
     ...entry,
     images: entry.images?.map((image, index) => image ? imagePath + '?' + new URLSearchParams({ message: entry.id, index: String(index) }) : null),
   }));
-  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, controls, asyncPrompts });
+  json(response, 200, { ...result, conversation, conversationClipped: data?.conversationClipped, previousCursor: data?.previousCursor, modelDetails, controls, asyncPrompts });
 }
 
 async function taskChatImage(response: ServerResponse, id: string, url: URL) {

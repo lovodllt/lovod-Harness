@@ -18,7 +18,7 @@ export function replayGeminiMessages(rows: Wire[], truncated: boolean): Map<stri
     const change = obj(value);
     const existing = messages.get(change.id);
     if (!existing) return;
-    for (const key of ['content', 'toolCalls', 'tokens'] as const) {
+    for (const key of ['content', 'toolCalls', 'tokens', 'model'] as const) {
       if (Object.hasOwn(change, key)) existing[key] = change[key];
     }
   }
@@ -64,7 +64,7 @@ export function replayGeminiMessages(rows: Wire[], truncated: boolean): Map<stri
     }
     for (const [key, value] of Object.entries(set)) {
       if (key === 'messages') continue;
-      const match = /^messages\.(\d+)\.(toolCalls|content|tokens)$/.exec(key);
+      const match = /^messages\.(\d+)\.(toolCalls|content|tokens|model)$/.exec(key);
       if (match) {
         if (complete) {
           const message = [...messages.values()][Number(match[1])];

@@ -4,6 +4,7 @@ import { asyncReplyText, readAsyncPrompt, readAsyncReplies, type AsyncPrompt } f
 import { imageDataUrl, MAX_IMAGES } from './conversationImages.ts';
 import { chatFileName, mentionedChatFiles, splitChatAttachments } from './chatAttachments.ts';
 import { summarySentence, summaryText } from './summaryText.ts';
+import { antigravityModelVariant, readModelSelection } from './sessionModel.ts';
 import { newStats, type Activity, type ConversationEntry, type ConversationFile, type FileChange, type Step, type TaskStatus, type Waiting } from './types.ts';
 
 type Wire = Record<string, any>;
@@ -94,7 +95,12 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
   let goal: string | undefined;
   let lastMessage: Activity['lastMessage'];
   let tokens: Activity['tokens'];
+  let modelUsage: Activity['modelUsage'];
   let turnSeen = false;
+
+  function setModelUsage(model?: unknown, effort?: unknown) {
+    modelUsage = readModelSelection(model, effort);
+  }
 
   function message(id: string, kind: 'user' | 'message', at: number, raw: string, images: (string | null)[] = [], metadata: ChatMetadata = {}) {
     const { nativeId, phase } = metadata;
@@ -282,10 +288,10 @@ function activity(depth: Activity['depth'], truncated: boolean, userLimit: numbe
     stats.filesChanged = files.size;
     const newest = steps.reverse();
     const timeline = newest.filter(step => step.text !== '' || !chat.get(step.id)?.images?.length);
-    return { depth: !entries.size ? 'session-only' : depth, truncated, steps: timeline, conversation: recentConversation(newest, chat, userLimit), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens };
+    return { depth: !entries.size ? 'session-only' : depth, truncated, steps: timeline, conversation: recentConversation(newest, chat, userLimit), goal, plan, lastMessage, turn, outcome, failure, current, waiting, stats, files: files.size ? [...files.values()].slice(0, 20) : undefined, tokens, modelUsage };
   }
 
-  return { entries, message, start, end, call, finish, updatePlan, setTokens, result, error, get turnId() { return turnId; }, get turnSeen() { return turnSeen; }, get outcome() { return outcome; } };
+  return { entries, message, start, end, call, finish, updatePlan, setTokens, setModelUsage, result, error, get turnId() { return turnId; }, get turnSeen() { return turnSeen; }, get outcome() { return outcome; } };
 }
 
 function jsonLines(raw: string): Wire[] {
@@ -337,6 +343,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
     const originalId = display(payload.call_id ?? payload.id, 180) ?? wireId;
     if (row.type === 'session_meta' || row.type === 'turn_context') {
       cwd = display(payload.cwd, 900) ?? cwd;
+      if (row.type === 'turn_context' && typeof payload.model === 'string') board.setModelUsage(payload.model, payload.effort);
       continue;
     }
     if (row.type === 'token_usage_record') {
@@ -359,7 +366,7 @@ export function parseCodex(raw: string, truncated = false, userLimit: number | n
         board.end(time(payload.completed_at) ?? at, codexEnd[kind], kind.includes('fail') ? display(payload.error?.message ?? payload.message ?? payload.reason, 150) : undefined, turnId, time(payload.started_at), duration(payload.duration_ms));
         continue;
       }
-      if (kind === 'thread_rolled_back') { rollbacks = true; continue; }
+      if (kind === 'thread_rolled_back') { rollbacks = true; board.setModelUsage(); continue; }
       if (kind === 'token_count') {
         const info = obj(payload.info);
         const usage = obj(info.last_token_usage);
@@ -552,6 +559,10 @@ export function parseAntigravity(raw: string, truncated = false, userLimit: numb
       if (messageId && submittedText) inputEvidence.push({ digest: messageDigest(submittedText), at, turnId: String(index), messageId });
     } else if (row.type === 'PLANNER_RESPONSE') {
       pending.length = 0;
+      if (typeof row.model === 'string') {
+        const variant = antigravityModelVariant(row.model);
+        board.setModelUsage(variant?.[1] ?? row.model, variant?.[2]);
+      }
       const calls = arr(row.tool_calls);
       if (calls.length) recognizable = true;
       if (text) board.message(`message:${index}`, 'message', at, text);
@@ -628,6 +639,7 @@ export function parseClaude(raw: string, truncated = false, userLimit: number | 
         tokens = { input: 0, output: 0 };
       }
     } else if (row.type === 'assistant' && message.role === 'assistant') {
+      if (typeof message.model === 'string' && message.model !== '<synthetic>' && row.isApiErrorMessage !== true) board.setModelUsage(message.model);
       const text = content(message.content);
       if (text) board.message(`message:${id}`, 'message', at, text);
       const calls = blocks.filter(block => block?.type === 'tool_use');
@@ -730,6 +742,7 @@ export function parseGeminiCli(raw: string, truncated = false, userLimit: number
       board.start(id, at);
       board.message(`user:${id}`, 'user', at, text);
     } else if (row.type === 'gemini') {
+      if (typeof row.model === 'string') board.setModelUsage(row.model);
       board.message(`message:${id}`, 'message', at, text);
       const calls = arr(row.toolCalls);
       lastTerminal = !calls.length && text ? at : undefined;

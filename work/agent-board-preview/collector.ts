@@ -136,11 +136,12 @@ parentPort?.on('message', async ({ kind, config, serial, id, limit, maxBytes, be
         previousCursor: page.previousCursor,
         conversationClipped: parsed.conversationClipped === true && !page.previousCursor,
         asyncQuestions: before ? undefined : parsed.asyncQuestions,
+        modelUsage: before ? undefined : parsed.modelUsage,
         inputs: parsed.messageEvidence ?? [],
         turns: parsed.steps.flatMap(step => step.kind === 'turn' && step.turnId && step.id.endsWith(':end')
           ? [{ turnId: step.turnId, outcome: step.state === 'done' ? 'completed' : 'interrupted' }]
           : []),
-      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions'> & { previousCursor?: string });
+      } satisfies MessageEvents & Pick<Activity, 'conversation' | 'conversationClipped' | 'asyncQuestions' | 'modelUsage'> & { previousCursor?: string });
       return;
     }
     if (kind === 'questions') {
